@@ -246,13 +246,13 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Hola, ${_apiService.userName}',
+                          'Panel de Tienda',
                           style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: palette.textPrimary),
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${_apiService.cadenaNombre} · Turno mañana',
+                          '${_apiService.cadenaNombre} · ${_apiService.userName}',
                           style: TextStyle(fontSize: 12, color: palette.textMuted),
                         ),
                       ],

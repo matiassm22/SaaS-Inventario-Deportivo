@@ -22,7 +22,7 @@ ON CONFLICT (cadena_id, codigo) DO NOTHING;
 -- 3. Insertar Usuarios Operativos (alineados a KNOWN_USERS y Tríptico oficial)
 INSERT INTO usuarios (id, cadena_id, sucursal_id, email, nombre_completo, rol)
 VALUES
-    ('33333333-3333-3333-3333-333333333301', '11111111-1111-1111-1111-111111111111', NULL, 'gerente@marathonsports.cl', 'Matías Muñoz', 'GERENTE_OPERACIONES'),
+    ('33333333-3333-3333-3333-333333333301', '11111111-1111-1111-1111-111111111111', NULL, 'gerente@marathonsports.cl', 'Gerencia de Operaciones', 'GERENTE_OPERACIONES'),
     ('33333333-3333-3333-3333-333333333302', '11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222201', 'tienda@marathonsports.cl', 'Encargado Tienda Costanera', 'ENCARGADO_TIENDA'),
     ('33333333-3333-3333-3333-333333333303', '11111111-1111-1111-1111-111111111111', NULL, 'admin@marathonsports.cl', 'Administrador TI / Datos', 'ADMIN_TI'),
     ('33333333-3333-3333-3333-333333333311', '11111111-1111-1111-1111-111111111112', NULL, 'gerente@sparta.cl', 'Gerencia Sparta', 'GERENTE_OPERACIONES')

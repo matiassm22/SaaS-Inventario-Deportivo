@@ -280,14 +280,12 @@ export function DashboardPage({
     ]
   }, [selectedBranch, dashboardData, criticalCount, horizonte, pendingOrders.length, estimatedReplacementCLP])
 
-  const firstName = user ? user.nombre.split(' ')[0] : 'Matías'
-
   return (
     <main className="page-wrap">
       <div className="flex flex-col lg:flex-row lg:items-end gap-4 justify-between">
         <div>
           <p className="eyebrow text-emerald-600 dark:text-emerald-400 mb-1.5">Monitoreo Predictivo en Vivo</p>
-          <h1 className="page-title">Buenos días, {firstName}</h1>
+          <h1 className="page-title">Panel de Operaciones</h1>
           <p className="page-subtitle">
             Cadena: <strong className="text-slate-900 dark:text-white">{user ? user.cadena_nombre : 'Marathon Sports Chile'}</strong> ·{' '}
             {branchProducts.filter((p) => p.stock_actual <= p.stock_minimo).length} SKUs requieren atención de reposición.

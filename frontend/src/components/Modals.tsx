@@ -55,7 +55,7 @@ export function LoginModal({
   const quickUsers = [
     {
       label: 'Gerente de Operaciones',
-      name: 'Matías Muñoz',
+      name: 'Gerencia Central',
       email: 'gerente@marathonsports.cl',
       tenant: 'Marathon Sports',
     },

@@ -13,7 +13,7 @@ export const KNOWN_USERS: Record<string, AuthUser> = {
   'gerente@marathonsports.cl': {
     id: 'u-101',
     email: 'gerente@marathonsports.cl',
-    nombre: 'Matías Muñoz',
+    nombre: 'Gerencia de Operaciones',
     rol: 'GERENTE_OPERACIONES',
     cadena_id: '11111111-1111-1111-1111-111111111111',
     cadena_nombre: 'Marathon Sports Chile',
