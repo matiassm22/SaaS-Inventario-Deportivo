@@ -6,6 +6,7 @@ const DEFAULT_JWT_SECRET = 'sportstock-b2b-jwt-auth-secret-key-2026';
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://sportstock-frontend.onrender.com',
   'https://sportstock-ai.vercel.app',
+  'https://sportstock-ai-drab.vercel.app',
   'http://localhost:5173',
   'http://localhost:4173',
   'http://localhost:3000',
