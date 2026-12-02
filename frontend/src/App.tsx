@@ -28,10 +28,13 @@ import { IntegrationsPage } from './pages/IntegrationsPage'
 import { AuditPage } from './pages/AuditPage'
 import { SettingsPage } from './pages/SettingsPage'
 
-const STORAGE_KEYS = {
-  products: 'sportstock_fused_catalog_v1',
-  orders: 'sportstock_fused_orders_v1',
-  audit: 'sportstock_fused_audit_v1',
+function getTenantStorageKeys(cadenaId?: string) {
+  const scope = cadenaId || '11111111-1111-1111-1111-111111111111'
+  return {
+    products: `sportstock_fused_${scope}_catalog_v2`,
+    orders: `sportstock_fused_${scope}_orders_v2`,
+    audit: `sportstock_fused_${scope}_audit_v2`,
+  }
 }
 
 function loadFromStorage<T>(key: string, fallback: T): T {
@@ -198,16 +201,20 @@ function Sidebar({
         </div>
         {user ? (
           <button
+            type="button"
             onClick={onLogout}
             title="Cerrar sesión"
+            aria-label="Cerrar sesión"
             className="ml-auto text-slate-500 hover:text-red-500 dark:text-slate-400 dark:hover:text-red-400 cursor-pointer p-1"
           >
             <Icon name="logout" size={16} />
           </button>
         ) : (
           <button
+            type="button"
             onClick={onOpenLogin}
             title="Iniciar sesión"
+            aria-label="Iniciar sesión"
             className="ml-auto text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer p-1"
           >
             <Icon name="user" size={16} />
@@ -250,12 +257,17 @@ function MobileDrawer({
   ]
 
   return (
-    <div className="fixed inset-0 z-50 xl:hidden flex">
+    <div role="dialog" aria-modal="true" aria-label="Menú de navegación" className="fixed inset-0 z-50 xl:hidden flex">
       <div className="fixed inset-0 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm" onClick={onClose} />
       <div className="relative w-72 max-w-[82vw] bg-[var(--bg-sidebar)] border-r border-slate-200 dark:border-slate-800 flex flex-col p-4 z-10 overflow-y-auto">
         <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
           <Logo />
-          <button onClick={onClose} className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white">
+          <button
+            type="button"
+            aria-label="Cerrar menú de navegación"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+          >
             <Icon name="x" size={20} />
           </button>
         </div>
@@ -454,8 +466,10 @@ function Topbar({
               Cambiar
             </button>
             <button
+              type="button"
               onClick={onLogout}
               title="Cerrar sesión"
+              aria-label="Cerrar sesión"
               className="icon-button hover:text-red-500 dark:hover:text-red-400 ml-1 cursor-pointer grid place-items-center"
             >
               <Icon name="logout" size={15} />
@@ -477,14 +491,16 @@ export default function App() {
   const [selectedBranch, setSelectedBranch] = useState<string>('TODAS')
   const [selectedPredictionSku, setSelectedPredictionSku] = useState<string>('RUN-001')
 
+  const tenantKeys = useMemo(() => getTenantStorageKeys(user?.cadena_id), [user?.cadena_id])
+
   const [products, setProducts] = useState<CatalogProduct[]>(() =>
-    loadFromStorage(STORAGE_KEYS.products, INITIAL_CATALOG)
+    loadFromStorage(getTenantStorageKeys(api.getStoredUser()?.cadena_id).products, INITIAL_CATALOG)
   )
   const [orders, setOrders] = useState<ReplenishmentOrder[]>(() =>
-    loadFromStorage(STORAGE_KEYS.orders, INITIAL_ORDERS)
+    loadFromStorage(getTenantStorageKeys(api.getStoredUser()?.cadena_id).orders, INITIAL_ORDERS)
   )
   const [auditLogs, setAuditLogs] = useState<EmployeeAuditLog[]>(() =>
-    loadFromStorage(STORAGE_KEYS.audit, INITIAL_EMPLOYEE_AUDIT_LOGS)
+    loadFromStorage(getTenantStorageKeys(api.getStoredUser()?.cadena_id).audit, INITIAL_EMPLOYEE_AUDIT_LOGS)
   )
   const [batchRows, setBatchRows] = useState<BatchAuditRow[]>(INITIAL_BATCH_ROWS)
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null)
@@ -498,8 +514,8 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; type: string } | null>(null)
 
   const canApproveOrders = user?.rol === 'GERENTE_OPERACIONES'
-  const canIngestData = user?.rol === 'GERENTE_OPERACIONES' || user?.rol === 'AUDITOR'
-  const canAdjustStore = user?.rol === 'GERENTE_OPERACIONES' || user?.rol === 'JEFE_TIENDA'
+  const canIngestData = user?.rol === 'GERENTE_OPERACIONES' || user?.rol === 'ADMIN_TI'
+  const canAdjustStore = user?.rol === 'GERENTE_OPERACIONES' || user?.rol === 'ENCARGADO_TIENDA'
 
   const showToast = useCallback((msg: string, type: 'success' | 'info' | 'warning' | 'error' = 'success') => {
     setToast({ msg, type })
@@ -528,28 +544,31 @@ export default function App() {
       setOrders(ordersRes.map(mapApiOrder))
     }
     if (lotsRes) {
-      setBatchRows(lotsRes as BatchAuditRow[])
+      setBatchRows(lotsRes as unknown as BatchAuditRow[])
     }
     if (empLogsRes) {
-      setAuditLogs(empLogsRes as EmployeeAuditLog[])
+      setAuditLogs(empLogsRes as unknown as EmployeeAuditLog[])
     }
   }, [])
 
   useEffect(() => {
+    setProducts(loadFromStorage(tenantKeys.products, INITIAL_CATALOG))
+    setOrders(loadFromStorage(tenantKeys.orders, INITIAL_ORDERS))
+    setAuditLogs(loadFromStorage(tenantKeys.audit, INITIAL_EMPLOYEE_AUDIT_LOGS))
     syncAllFromBackend()
-  }, [user, syncAllFromBackend])
+  }, [user, tenantKeys, syncAllFromBackend])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.products, JSON.stringify(products))
-  }, [products])
+    localStorage.setItem(tenantKeys.products, JSON.stringify(products))
+  }, [products, tenantKeys])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(orders))
-  }, [orders])
+    localStorage.setItem(tenantKeys.orders, JSON.stringify(orders))
+  }, [orders, tenantKeys])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.audit, JSON.stringify(auditLogs))
-  }, [auditLogs])
+    localStorage.setItem(tenantKeys.audit, JSON.stringify(auditLogs))
+  }, [auditLogs, tenantKeys])
 
   const appendAuditEntry = useCallback(
     (entry: {
@@ -715,7 +734,7 @@ export default function App() {
 
   const handleReplenishProduct = async (product: CatalogProduct) => {
     if (!canAdjustStore) {
-      showToast('Inicia sesión como GERENTE_OPERACIONES o JEFE_TIENDA para generar órdenes.', 'warning')
+      showToast('Inicia sesión como GERENTE_OPERACIONES o ENCARGADO_TIENDA para generar órdenes.', 'warning')
       setLoginOpen(true)
       return
     }
@@ -795,7 +814,7 @@ export default function App() {
     } else {
       appendAuditEntry({
         empleado: responsible,
-        rol: user?.rol || 'JEFE_TIENDA',
+        rol: user?.rol || 'ENCARGADO_TIENDA',
         tipo_gestion: newStock !== null ? 'Ajuste Físico en Góndola' : 'Conteo Físico Verificado',
         terminal: 'App Móvil Tienda',
         detalle: `Confirmó ${current?.nombre || skuId} (${skuId}) con ${finalStock} unidades en sala.`,
@@ -803,6 +822,59 @@ export default function App() {
       })
     }
     showToast(`Conteo confirmado para ${skuId} (${finalStock} u.).`, 'success')
+  }
+
+  const handleRecordStoreSale = async (skuId: string, units = 1) => {
+    if (!canAdjustStore) {
+      showToast('Inicia sesión como GERENTE_OPERACIONES o ENCARGADO_TIENDA para registrar ventas.', 'warning')
+      setLoginOpen(true)
+      return
+    }
+
+    const current = products.find((p) => p.sku_id === skuId)
+    if (!current || current.stock_actual < units) {
+      showToast(`Stock insuficiente para registrar venta de ${skuId}.`, 'warning')
+      return
+    }
+
+    const res = await api.recordStoreSale(skuId, units, current.sucursal_id)
+    if (!res.ok && !res.offline) {
+      showToast(res.error || 'El servidor rechazó el registro de venta (RBAC/Stock).', 'error')
+      if (res.status === 401) {
+        setLoginOpen(true)
+      }
+      return
+    }
+
+    const nextStock =
+      res.ok && res.newStock !== undefined ? res.newStock : Math.max(0, current.stock_actual - units)
+
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.sku_id !== skuId
+          ? p
+          : {
+              ...p,
+              stock_actual: nextStock,
+              fecha_conteo: `Hoy, ${new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`,
+            }
+      )
+    )
+
+    appendAuditEntry({
+      empleado: responsibleName,
+      rol: user?.rol || 'ENCARGADO_TIENDA',
+      tipo_gestion: 'Venta Registrada en Tienda',
+      sucursal: BRANCHES.find((b) => b.id === current.sucursal_id)?.nombre || 'Sucursal',
+      terminal: 'App Móvil Tienda',
+      detalle: `Descontó ${units} u. de ${current.nombre} (${skuId}). Stock remanente: ${nextStock} u.`,
+      estado: 'EXITOSO',
+    })
+
+    if (res.ok) {
+      syncAllFromBackend()
+    }
+    showToast(`Venta registrada (-${units} u.) en ${skuId}. Stock actual: ${nextStock} u.`, 'success')
   }
 
   const handleApplyPosSale = (
@@ -888,9 +960,9 @@ export default function App() {
   }
 
   const handleResetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEYS.products)
-    localStorage.removeItem(STORAGE_KEYS.orders)
-    localStorage.removeItem(STORAGE_KEYS.audit)
+    localStorage.removeItem(tenantKeys.products)
+    localStorage.removeItem(tenantKeys.orders)
+    localStorage.removeItem(tenantKeys.audit)
     setProducts(INITIAL_CATALOG)
     setOrders(INITIAL_ORDERS)
     setAuditLogs(INITIAL_EMPLOYEE_AUDIT_LOGS)
@@ -963,6 +1035,7 @@ export default function App() {
             canAdjustStore={canAdjustStore}
             onRequireLogin={() => setLoginOpen(true)}
             onConfirmStockCount={handleConfirmStockCount}
+            onRecordStoreSale={handleRecordStoreSale}
             onShowToast={showToast}
           />
         )

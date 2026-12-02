@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { CatalogProduct, EmployeeAuditLog, TeamMember } from '../types/inventory'
 import { Icon } from '../components/Icons'
+import { downloadSafeCsv } from '../utils/csv'
 
 export function AuditPage({
   products,
@@ -39,23 +40,22 @@ export function AuditPage({
   }, [auditLogs, search, employeeFilter])
 
   const handleDownloadActa = () => {
-    const rows = [
-      'ID,FechaHora,Empleado,Rol,TipoGestion,Sucursal,Terminal,Estado,Detalle',
-      ...filteredLogs.map(
-        (l) =>
-          `"${l.id}","${l.timestamp}","${l.empleado}","${l.rol}","${l.tipo_gestion}","${l.sucursal}","${l.terminal}","${l.estado}","${l.detalle.replace(/"/g, '""')}"`
-      ),
-    ].join('\n')
-    const blob = new Blob([rows], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `Acta_Auditoría_SportStock_${new Date().toISOString().slice(0, 10)}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
-    onShowToast('Acta de auditoría descargada en formato CSV.', 'success')
+    downloadSafeCsv(
+      `Acta_Auditoria_SportStock_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID', 'FechaHora', 'Empleado', 'Rol', 'TipoGestion', 'Sucursal', 'Terminal', 'Estado', 'Detalle'],
+      filteredLogs.map((l) => [
+        l.id,
+        l.timestamp,
+        l.empleado,
+        l.rol,
+        l.tipo_gestion,
+        l.sucursal,
+        l.terminal,
+        l.estado,
+        l.detalle,
+      ])
+    )
+    onShowToast('Acta de auditoría descargada en formato CSV seguro.', 'success')
   }
 
   return (
@@ -95,7 +95,9 @@ export function AuditPage({
           <div className="space-y-2 lg:border-r border-slate-200 dark:border-slate-800 pr-4">
             <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Fecha y Sucursal</span>
             <p className="text-base font-semibold text-slate-900 dark:text-white">Sucursal Costanera Center (SUC-01)</p>
-            <p className="text-xs font-mono text-emerald-600 dark:text-emerald-400">23/11/2026 · 09:42:15 hrs (Turno Mañana)</p>
+            <p className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+              {auditLogs[0]?.timestamp || 'Turno actual'} (Última sincronización)
+            </p>
           </div>
 
           <div className="space-y-2 lg:border-r border-slate-200 dark:border-slate-800 pr-4">
@@ -166,7 +168,7 @@ export function AuditPage({
               <input
                 type="text"
                 value={search}
-                onChange={(e: any) => setSearch(e.target.value)}
+                onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar empleado o acción..."
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-emerald-500"
               />
@@ -174,7 +176,7 @@ export function AuditPage({
 
             <select
               value={employeeFilter}
-              onChange={(e: any) => setEmployeeFilter(e.target.value)}
+              onChange={(e) => setEmployeeFilter(e.target.value)}
               className="select-pill outline-none cursor-pointer h-[34px]"
             >
               <option value="TODOS">Todos los empleados</option>

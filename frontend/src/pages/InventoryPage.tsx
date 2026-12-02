@@ -3,7 +3,7 @@ import type { CatalogProduct, ProductCategory } from '../types/inventory'
 import { BRANCHES } from '../data/seedCatalog'
 import { Icon } from '../components/Icons'
 
-type CardFilter = 'ALL' | 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK'
+type CardFilter = 'ALL' | 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK' | 'OVERSTOCK'
 
 export function InventoryPage({
   products,
@@ -33,8 +33,9 @@ export function InventoryPage({
     const totalUnits = branchProducts.reduce((sum, p) => sum + p.stock_actual, 0)
     const lowStock = branchProducts.filter((p) => p.stock_actual > 0 && p.stock_actual <= p.stock_minimo).length
     const outOfStock = branchProducts.filter((p) => p.stock_actual === 0).length
+    const overstock = branchProducts.filter((p) => p.stock_minimo > 0 && p.stock_actual > p.stock_minimo * 2.5).length
     const valorInventario = branchProducts.reduce((sum, p) => sum + p.stock_actual * p.precio, 0)
-    return { totalItems, totalUnits, lowStock, outOfStock, valorInventario }
+    return { totalItems, totalUnits, lowStock, outOfStock, overstock, valorInventario }
   }, [branchProducts])
 
   const filteredProducts = useMemo(() => {
@@ -52,6 +53,7 @@ export function InventoryPage({
       if (cardFilter === 'IN_STOCK') matchCard = p.stock_actual > 0
       else if (cardFilter === 'LOW_STOCK') matchCard = p.stock_actual > 0 && p.stock_actual <= p.stock_minimo
       else if (cardFilter === 'OUT_OF_STOCK') matchCard = p.stock_actual === 0
+      else if (cardFilter === 'OVERSTOCK') matchCard = p.stock_minimo > 0 && p.stock_actual > p.stock_minimo * 2.5
 
       return matchCat && matchDisc && matchSearch && matchCard
     })
@@ -70,8 +72,9 @@ export function InventoryPage({
 
         <div className="relative self-start lg:self-auto">
           <select
+            aria-label="Filtrar catálogo por sucursal"
             value={selectedBranch}
-            onChange={(e: any) => setSelectedBranch(e.target.value)}
+            onChange={(e) => setSelectedBranch(e.target.value)}
             className="select-pill appearance-none pr-8 cursor-pointer outline-none"
           >
             <option value="TODAS">Red Nacional Completa (3 sucursales)</option>
@@ -172,6 +175,8 @@ export function InventoryPage({
                   ? 'Productos con existencias (> 0)'
                   : cardFilter === 'LOW_STOCK'
                   ? 'Productos bajo el stock mínimo'
+                  : cardFilter === 'OVERSTOCK'
+                  ? 'Productos en sobrestock (> 2,5x mínimo)'
                   : 'Productos agotados (0 unidades)'}
               </strong>{' '}
               ({filteredProducts.length} resultados)
@@ -192,7 +197,7 @@ export function InventoryPage({
             type="text"
             placeholder="Buscar por producto, SKU o categoría..."
             value={searchQuery}
-            onChange={(e: any) => setSearchQuery(e.target.value)}
+            onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-emerald-500"
           />
         </div>
@@ -212,6 +217,16 @@ export function InventoryPage({
               {cat}
             </button>
           ))}
+          <button
+            onClick={() => setCardFilter(cardFilter === 'OVERSTOCK' ? 'ALL' : 'OVERSTOCK')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
+              cardFilter === 'OVERSTOCK'
+                ? 'bg-sky-600 text-white border-sky-600 font-semibold'
+                : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/30'
+            }`}
+          >
+            Sobrestock ({metrics.overstock})
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -282,7 +297,13 @@ export function InventoryPage({
                     ? 'bg-sky-500'
                     : 'bg-emerald-500'
 
-                  const badgeTone = isAgotado ? 'critical' : isBajoMin ? 'warning' : 'success'
+                  const badgeClass = isAgotado
+                    ? 'status-badge critical'
+                    : isBajoMin
+                    ? 'status-badge warning'
+                    : isSobrestock
+                    ? 'status-badge bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                    : 'status-badge success'
                   const estadoLabel = isAgotado
                     ? 'Agotado'
                     : isBajoMin
@@ -325,7 +346,7 @@ export function InventoryPage({
                       </td>
                       <td className="text-center font-mono text-slate-500 dark:text-slate-400">~{p.ventas_semanales_base} u/sem</td>
                       <td>
-                        <span className={`status-badge ${badgeTone}`}>
+                        <span className={badgeClass}>
                           <span className="badge-dot" />
                           {estadoLabel}
                         </span>

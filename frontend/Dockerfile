@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package*.json tsconfig*.json vite.config.ts index.html ./
 RUN npm ci
 
+COPY .figma ./.figma
 COPY src ./src
 COPY public ./public
 

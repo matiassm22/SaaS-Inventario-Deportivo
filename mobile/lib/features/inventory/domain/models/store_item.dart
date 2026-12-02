@@ -1,4 +1,4 @@
-enum AlertLevel { critical, warning, optimal }
+enum AlertLevel { critical, warning, optimal, overstock }
 
 class StoreItem {
   final String sku;
@@ -28,6 +28,8 @@ class StoreItem {
       parsedLevel = AlertLevel.critical;
     } else if (lvl == 'warning' || lvl == 'preventivo') {
       parsedLevel = AlertLevel.warning;
+    } else if (lvl == 'overstock' || lvl == 'sobrestock') {
+      parsedLevel = AlertLevel.overstock;
     }
 
     return StoreItem(

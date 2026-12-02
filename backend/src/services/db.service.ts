@@ -4,6 +4,7 @@ import {
   AuditLotRow,
   Disciplina,
   EmployeeAuditEntry,
+  HttpError,
   IngestionRow,
   ProductCategory,
   ReplenishmentOrder,
@@ -32,9 +33,14 @@ function inferCategory(nombre: string): ProductCategory {
   return 'Accesorios';
 }
 
-function computeAlertLevel(stockActual: number, stockMinimo: number, stockSeguridad: number): 'CRITICO' | 'PREVENTIVO' | 'OPTIMO' {
+function computeAlertLevel(
+  stockActual: number,
+  stockMinimo: number,
+  stockSeguridad: number
+): 'CRITICO' | 'PREVENTIVO' | 'OPTIMO' | 'SOBRESTOCK' {
   if (stockActual === 0 || stockActual <= Math.ceil(stockMinimo * 0.5)) return 'CRITICO';
   if (stockActual <= stockMinimo || stockActual <= stockMinimo + Math.floor(stockSeguridad * 0.3)) return 'PREVENTIVO';
+  if (stockMinimo > 0 && stockActual > stockMinimo * 2.5) return 'SOBRESTOCK';
   return 'OPTIMO';
 }
 
@@ -98,7 +104,58 @@ function makeInv(
  * Conecta a Supabase PostgreSQL cuando hay credenciales válidas en .env;
  * en su defecto, opera con almacenamiento reactivo aislado por cadena_id.
  */
-export class DatabaseService {
+export interface SupabaseSkuJoin {
+  sku_codigo?: string;
+  nombre?: string;
+  disciplina?: string;
+  precio_venta?: number | string;
+}
+
+interface SupabaseBranchJoin {
+  codigo?: string;
+  nombre?: string;
+  lead_time_dias?: number | string;
+}
+
+interface SupabaseInventoryRow {
+  id: string;
+  cadena_id: string;
+  sucursal_id: string;
+  sku_id: string;
+  stock_actual?: number | string | null;
+  stock_minimo?: number | string | null;
+  stock_seguridad?: number | string | null;
+  stock_transito?: number | string | null;
+  ultimo_conteo_en?: string | null;
+  productos_sku?: SupabaseSkuJoin | SupabaseSkuJoin[] | null;
+  sucursales?: SupabaseBranchJoin | SupabaseBranchJoin[] | null;
+}
+
+interface SupabaseOrderRow {
+  id: string;
+  cadena_id: string;
+  sucursal_id: string;
+  sku_id: string;
+  cantidad_sugerida?: number | string | null;
+  cantidad_aprobada?: number | string | null;
+  fecha_pedido_sugerida: string;
+  estado: ReplenishmentOrder['estado'];
+  productos_sku?: SupabaseSkuJoin | SupabaseSkuJoin[] | null;
+  sucursales?: SupabaseBranchJoin | SupabaseBranchJoin[] | null;
+}
+
+interface SupabaseAuditLotRow {
+  lote_codigo: string;
+  cadena_id: string;
+  origen: string;
+  nombre_archivo?: string | null;
+  registros_totales?: number | string | null;
+  registros_fallidos?: number | string | null;
+  estado: string;
+  creado_en: string;
+}
+
+class DatabaseService {
   private supabase: SupabaseClient | null = null;
   private isConnectedToSupabase = false;
 
@@ -376,17 +433,26 @@ export class DatabaseService {
       ],
     };
 
+    const isTestRunner =
+      process.env.NODE_ENV === 'test' ||
+      process.execArgv.includes('--test') ||
+      process.argv.some((arg) => /[\\/]tests[\\/]/i.test(arg));
     const key = config.supabase.serviceRoleKey || config.supabase.anonKey;
-    if (config.supabase.url && key) {
+    if (!isTestRunner && config.supabase.url && key) {
       try {
-        this.supabase = createClient(config.supabase.url, key);
+        this.supabase = createClient(config.supabase.url, key, {
+          global: {
+            fetch: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+              fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(3500) }),
+          },
+        });
         this.isConnectedToSupabase = true;
         console.log('[Database] Cliente Supabase PostgreSQL inicializado.');
       } catch (err) {
         console.warn('[Database] Fallo conexión a Supabase, activando almacenamiento local reactivo:', err);
       }
     } else {
-      console.log('[Database] Sin credenciales Supabase. Operando con Seed multi-tenant en memoria.');
+      console.log('[Database] Operando con Seed multi-tenant en memoria.');
     }
   }
 
@@ -408,7 +474,8 @@ export class DatabaseService {
           .eq('cadena_id', cadenaId);
 
         if (!error && data && data.length > 0) {
-          const mapped: StoreInventory[] = data.map((row: any) => {
+          const rows = data as unknown as SupabaseInventoryRow[];
+          const mapped: StoreInventory[] = rows.map((row) => {
             const prod = Array.isArray(row.productos_sku) ? row.productos_sku[0] : row.productos_sku;
             const suc = Array.isArray(row.sucursales) ? row.sucursales[0] : row.sucursales;
             const nombre = prod?.nombre || 'SKU sin nombre';
@@ -461,7 +528,14 @@ export class DatabaseService {
       stockActual: x.stock_actual,
       stockMinimo: x.stock_minimo,
       etaReposicion: `En ${x.lead_time_dias} días hábiles`,
-      level: x.estado_alerta === 'CRITICO' ? 'critical' : x.estado_alerta === 'PREVENTIVO' ? 'warning' : 'optimal',
+      level:
+        x.estado_alerta === 'CRITICO'
+          ? 'critical'
+          : x.estado_alerta === 'PREVENTIVO'
+          ? 'warning'
+          : x.estado_alerta === 'SOBRESTOCK'
+          ? 'overstock'
+          : 'optimal',
       isCounted: x.conteo_confirmado,
     }));
   }
@@ -500,11 +574,22 @@ export class DatabaseService {
           .maybeSingle();
 
         if (prod?.id) {
-          await this.supabase
+          const { data: suc } = await this.supabase
+            .from('sucursales')
+            .select('id')
+            .eq('cadena_id', cadenaId)
+            .eq('codigo', item.sucursal_codigo)
+            .maybeSingle();
+
+          let updateQuery = this.supabase
             .from('inventario_tienda')
             .update({ stock_actual: item.stock_actual, actualizado_en: new Date().toISOString() })
             .eq('cadena_id', cadenaId)
             .eq('sku_id', prod.id);
+          if (suc?.id) {
+            updateQuery = updateQuery.eq('sucursal_id', suc.id);
+          }
+          await updateQuery;
         }
       } catch (err) {
         console.warn('[Database] Error actualizando stock en Supabase:', err);
@@ -548,7 +633,14 @@ export class DatabaseService {
           .maybeSingle();
 
         if (prod?.id) {
-          await this.supabase
+          const { data: suc } = await this.supabase
+            .from('sucursales')
+            .select('id')
+            .eq('cadena_id', cadenaId)
+            .eq('codigo', item.sucursal_codigo)
+            .maybeSingle();
+
+          let adjustQuery = this.supabase
             .from('inventario_tienda')
             .update({
               stock_actual: item.stock_actual,
@@ -557,6 +649,10 @@ export class DatabaseService {
             })
             .eq('cadena_id', cadenaId)
             .eq('sku_id', prod.id);
+          if (suc?.id) {
+            adjustQuery = adjustQuery.eq('sucursal_id', suc.id);
+          }
+          await adjustQuery;
         }
       } catch (err) {
         console.warn('[Database] Error persistiendo ajuste físico en Supabase:', err);
@@ -565,7 +661,7 @@ export class DatabaseService {
 
     await this.addEmployeeAuditLog(cadenaId, {
       empleado: responsible,
-      rol: 'JEFE_TIENDA',
+      rol: 'ENCARGADO_TIENDA',
       tipo_gestion: 'Ajuste Físico en Góndola',
       sucursal: item.sucursal_nombre,
       terminal: 'App Móvil Tienda',
@@ -590,36 +686,46 @@ export class DatabaseService {
 
         const { data, error } = await query;
         if (!error && data && data.length > 0) {
-          return data.map((row: any) => {
+          const tenantInventory = this.memory.inventory.filter((i) => i.cadena_id === cadenaId);
+          const rows = data as unknown as SupabaseOrderRow[];
+          return rows.map((row) => {
             const prod = Array.isArray(row.productos_sku) ? row.productos_sku[0] : row.productos_sku;
             const suc = Array.isArray(row.sucursales) ? row.sucursales[0] : row.sucursales;
-            const nombre = prod?.nombre || 'Producto';
+            const skuCode = prod?.sku_codigo || row.sku_id;
+            const invMatch = tenantInventory.find(
+              (i) => i.sku_codigo.toUpperCase() === String(skuCode).toUpperCase()
+            );
+            const nombre = prod?.nombre || invMatch?.nombre || 'Producto';
             const qty = Number(row.cantidad_sugerida ?? 0);
+            const stockActual = invMatch?.stock_actual ?? 0;
+            const stockMinimo = invMatch?.stock_minimo ?? 10;
+            const stockSeguridad = invMatch?.stock_seguridad ?? 5;
+            const stockTransito = invMatch?.stock_transito ?? 0;
             return {
               id: row.id,
               cadena_id: row.cadena_id,
               sucursal_id: row.sucursal_id,
-              sucursal_codigo: suc?.codigo || 'SUC-01',
-              sucursal_nombre: suc?.nombre || 'Sucursal',
+              sucursal_codigo: suc?.codigo || invMatch?.sucursal_codigo || 'SUC-01',
+              sucursal_nombre: suc?.nombre || invMatch?.sucursal_nombre || 'Sucursal',
               sku_id: row.sku_id,
-              sku_codigo: prod?.sku_codigo || row.sku_id,
+              sku_codigo: skuCode,
               nombre_producto: nombre,
               tipo: inferCategory(nombre),
-              disciplina: (prod?.disciplina || 'OTRO') as Disciplina,
-              stock_actual: 0,
-              stock_minimo: 10,
+              disciplina: (prod?.disciplina || invMatch?.disciplina || 'OTRO') as Disciplina,
+              stock_actual: stockActual,
+              stock_minimo: stockMinimo,
               cantidad_sugerida: qty,
               cantidad_aprobada: row.cantidad_aprobada ? Number(row.cantidad_aprobada) : undefined,
               fecha_pedido_sugerida: row.fecha_pedido_sugerida,
               estado: row.estado,
-              lead_time_dias: Number(suc?.lead_time_dias ?? 3),
+              lead_time_dias: Number(suc?.lead_time_dias ?? invMatch?.lead_time_dias ?? 3),
               confidence_score: 92,
               evento_estacional: 'Pronóstico Supabase Cloud',
               formula_desglose: {
-                demanda_esperada: qty,
-                stock_seguridad: 5,
-                stock_actual: 0,
-                stock_transito: 0,
+                demanda_esperada: Math.max(qty, stockActual + qty - stockSeguridad),
+                stock_seguridad: stockSeguridad,
+                stock_actual: stockActual,
+                stock_transito: stockTransito,
               },
             };
           });
@@ -740,7 +846,14 @@ export class DatabaseService {
       (x) => x.cadena_id === cadenaId && (x.id === orderId || x.sku_codigo === orderId)
     );
     if (!order) {
-      throw new Error(`Orden ${orderId} no encontrada para esta cadena.`);
+      throw new HttpError(404, `Orden ${orderId} no encontrada para esta cadena.`);
+    }
+
+    if (order.estado !== 'PENDIENTE') {
+      throw new HttpError(
+        409,
+        `La orden ${order.id} ya fue resuelta previamente con estado ${order.estado}.`
+      );
     }
 
     order.estado = status;
@@ -754,15 +867,56 @@ export class DatabaseService {
 
     if (this.supabase) {
       try {
-        await this.supabase
-          .from('ordenes_reposicion')
-          .update({
-            estado: status,
-            cantidad_aprobada: status === 'APROBADA' ? order.cantidad_aprobada : null,
-            resuelto_en: new Date().toISOString(),
-          })
-          .eq('id', order.id)
-          .eq('cadena_id', cadenaId);
+        const rpcRes = await this.supabase.rpc('fn_resolver_orden_atomica', {
+          p_cadena_id: cadenaId,
+          p_orden_id: order.id,
+          p_estado: status,
+          p_cantidad_aprobada: status === 'APROBADA' ? order.cantidad_aprobada ?? order.cantidad_sugerida : null,
+        });
+
+        if (rpcRes.error) {
+          await this.supabase
+            .from('ordenes_reposicion')
+            .update({
+              estado: status,
+              cantidad_aprobada: status === 'APROBADA' ? order.cantidad_aprobada : null,
+              resuelto_en: new Date().toISOString(),
+            })
+            .eq('id', order.id)
+            .eq('cadena_id', cadenaId)
+            .eq('estado', 'PENDIENTE');
+
+          if (status === 'APROBADA') {
+            const { data: prod } = await this.supabase
+              .from('productos_sku')
+              .select('id')
+              .eq('cadena_id', cadenaId)
+              .eq('sku_codigo', order.sku_codigo)
+              .maybeSingle();
+
+            const { data: suc } = await this.supabase
+              .from('sucursales')
+              .select('id')
+              .eq('cadena_id', cadenaId)
+              .eq('codigo', order.sucursal_codigo)
+              .maybeSingle();
+
+            if (prod?.id && suc?.id) {
+              const invMem = this.memory.inventory.find(
+                (x) => x.cadena_id === cadenaId && x.sku_codigo === order.sku_codigo
+              );
+              await this.supabase
+                .from('inventario_tienda')
+                .update({
+                  stock_transito: invMem?.stock_transito ?? order.cantidad_aprobada ?? order.cantidad_sugerida,
+                  actualizado_en: new Date().toISOString(),
+                })
+                .eq('cadena_id', cadenaId)
+                .eq('sucursal_id', suc.id)
+                .eq('sku_id', prod.id);
+            }
+          }
+        }
       } catch (err) {
         console.warn('[Database] Error actualizando orden en Supabase:', err);
       }
@@ -792,14 +946,15 @@ export class DatabaseService {
           .limit(30);
 
         if (!error && data && data.length > 0) {
-          return data.map((row: any) => ({
+          const rows = data as unknown as SupabaseAuditLotRow[];
+          return rows.map((row) => ({
             id: row.lote_codigo,
             cadena_id: row.cadena_id,
             date: new Date(row.creado_en).toLocaleString('es-CL'),
             source: row.nombre_archivo || row.origen,
             records: Number(row.registros_totales ?? 0).toLocaleString('es-CL'),
             status: row.estado === 'VALIDADO_CON_ALERTAS' ? 'Validado con alertas' : row.estado === 'FALLIDO' ? 'Fallido' : 'Validado',
-            tone: row.registros_fallidos > 0 ? 'warning' : 'success',
+            tone: Number(row.registros_fallidos ?? 0) > 0 ? 'warning' : 'success',
           }));
         }
       } catch (err) {
@@ -872,6 +1027,46 @@ export class DatabaseService {
           estado: hasErrors ? 'VALIDADO_CON_ALERTAS' : 'VALIDADO',
           detalles_error: hasErrors ? errors : null,
         });
+
+        // Sincronizar SKUs e inventario ingerido con Supabase (best-effort)
+        for (const row of rows.slice(0, 50)) {
+          const { data: skuRow } = await this.supabase
+            .from('productos_sku')
+            .upsert(
+              {
+                cadena_id: cadenaId,
+                sku_codigo: row.sku_codigo.toUpperCase(),
+                nombre: row.nombre,
+                disciplina: row.disciplina,
+                talla: row.talla || 'Única',
+                precio_venta: row.precio_unitario || 0,
+              },
+              { onConflict: 'cadena_id,sku_codigo' }
+            )
+            .select('id')
+            .maybeSingle();
+
+          const { data: sucRow } = await this.supabase
+            .from('sucursales')
+            .select('id')
+            .eq('cadena_id', cadenaId)
+            .eq('codigo', row.sucursal_codigo.toUpperCase())
+            .maybeSingle();
+
+          if (skuRow?.id && sucRow?.id) {
+            await this.supabase.from('inventario_tienda').upsert(
+              {
+                cadena_id: cadenaId,
+                sucursal_id: sucRow.id,
+                sku_id: skuRow.id,
+                stock_actual: row.stock_actual,
+                stock_minimo: row.stock_minimo,
+                actualizado_en: new Date().toISOString(),
+              },
+              { onConflict: 'sucursal_id,sku_id' }
+            );
+          }
+        }
       } catch (err) {
         console.warn('[Database] Error guardando lote en Supabase:', err);
       }
@@ -881,6 +1076,47 @@ export class DatabaseService {
   }
 
   public async getEmployeeAuditLogs(cadenaId: string): Promise<EmployeeAuditEntry[]> {
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase
+          .from('auditoria_empleados')
+          .select('codigo, cadena_id, empleado, rol, tipo_gestion, sucursal, terminal, detalle, estado, creado_en')
+          .eq('cadena_id', cadenaId)
+          .order('creado_en', { ascending: false })
+          .limit(50);
+
+        if (!error && data && data.length > 0) {
+          return data.map((row) => {
+            const emp = String(row.empleado || 'Usuario');
+            const initials = emp
+              .split(' ')
+              .map((n) => n[0] || '')
+              .join('')
+              .slice(0, 2)
+              .toUpperCase();
+            const dt = new Date(String(row.creado_en));
+            return {
+              id: String(row.codigo),
+              cadena_id: String(row.cadena_id),
+              timestamp: `${dt.toLocaleDateString('es-CL')} ${dt.toLocaleTimeString('es-CL')}`,
+              relativo: 'Sincronizado BD',
+              empleado: emp,
+              rol: String(row.rol || 'GERENTE_OPERACIONES'),
+              avatar: initials || 'US',
+              color: 'from-emerald-600 to-teal-500',
+              tipo_gestion: String(row.tipo_gestion || 'Gestión Operativa'),
+              sucursal: String(row.sucursal || 'Red SportStock'),
+              terminal: String(row.terminal || 'Panel Web Enterprise'),
+              detalle: String(row.detalle || ''),
+              estado: (row.estado as EmployeeAuditEntry['estado']) || 'VERIFICADO',
+            };
+          });
+        }
+      } catch (err) {
+        console.warn('[Database] Fallback a memoria en getEmployeeAuditLogs:', err);
+      }
+    }
+
     return this.memory.employeeAudits.filter((l) => l.cadena_id === cadenaId);
   }
 
@@ -919,6 +1155,25 @@ export class DatabaseService {
       estado: entry.estado,
     };
     this.memory.employeeAudits.unshift(created);
+
+    if (this.supabase) {
+      try {
+        await this.supabase.from('auditoria_empleados').insert({
+          cadena_id: cadenaId,
+          codigo: created.id,
+          empleado: created.empleado,
+          rol: created.rol,
+          tipo_gestion: created.tipo_gestion,
+          sucursal: created.sucursal,
+          terminal: created.terminal,
+          detalle: created.detalle,
+          estado: created.estado,
+        });
+      } catch (err) {
+        console.warn('[Database] Error persistiendo auditoría en Supabase:', err);
+      }
+    }
+
     return created;
   }
 }

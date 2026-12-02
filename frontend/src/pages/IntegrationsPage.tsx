@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { api, type BatchRowError } from '../services/api'
 import type { BatchAuditRow, CatalogProduct } from '../types/inventory'
 import { Icon } from '../components/Icons'
+import { downloadSafeCsv } from '../utils/csv'
 
 interface LastBatchReport {
   lotId: string
@@ -61,7 +62,7 @@ export function IntegrationsPage({
 
   const handleFileUpload = async (file: File) => {
     if (!canIngestData) {
-      onShowToast('Requiere rol GERENTE_OPERACIONES o AUDITOR para cargar lotes CSV.', 'warning')
+      onShowToast('Requiere rol GERENTE_OPERACIONES o ADMIN_TI para cargar lotes CSV.', 'warning')
       onRequireLogin()
       return
     }
@@ -116,7 +117,7 @@ export function IntegrationsPage({
 
   const handleSendPosJson = async () => {
     if (!canIngestData) {
-      onShowToast('Requiere rol GERENTE_OPERACIONES o AUDITOR para enviar lotes POS JSON.', 'warning')
+      onShowToast('Requiere rol GERENTE_OPERACIONES o ADMIN_TI para enviar lotes POS JSON.', 'warning')
       onRequireLogin()
       return
     }
@@ -194,17 +195,11 @@ export function IntegrationsPage({
   }
 
   const handleExportHistory = () => {
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      ['ID Lote,Fecha,Origen,Registros,Estado']
-        .concat(batchRows.map((r) => `${r.id},${r.date},${r.source},${r.records},${r.status}`))
-        .join('\n')
-    const link = document.createElement('a')
-    link.setAttribute('href', encodeURI(csvContent))
-    link.setAttribute('download', `auditoria_inventario_sportstock_${new Date().toISOString().slice(0, 10)}.csv`)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
+    downloadSafeCsv(
+      `auditoria_inventario_sportstock_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID Lote', 'Fecha', 'Origen', 'Registros', 'Estado'],
+      batchRows.map((r) => [r.id, r.date, r.source, r.records, r.status])
+    )
   }
 
   const handleDownloadTemplate = () => {
@@ -243,7 +238,7 @@ export function IntegrationsPage({
             <Icon name="lock" size={16} className="shrink-0" />
             <span>
               <strong>Control de Acceso RBAC:</strong> La carga de planillas CSV y envío de lotes POS requiere iniciar
-              sesión con perfil <strong>GERENTE_OPERACIONES</strong> o <strong>AUDITOR</strong>.
+              sesión con perfil <strong>GERENTE_OPERACIONES</strong> o <strong>ADMIN_TI</strong>.
             </span>
           </div>
           <button onClick={onRequireLogin} className="primary-button h-[32px] px-3 text-xs">
@@ -351,9 +346,11 @@ export function IntegrationsPage({
             </div>
 
             <button
+              type="button"
+              aria-label="Cargar archivo CSV de inventario"
               onClick={() => (canIngestData ? inputRef.current?.click() : onRequireLogin())}
-              onDragOver={(e: any) => e.preventDefault()}
-              onDrop={(e: any) => {
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
                 e.preventDefault()
                 const f = e.dataTransfer.files[0]
                 if (f) handleFileUpload(f)
@@ -387,7 +384,7 @@ export function IntegrationsPage({
               type="file"
               accept=".csv,.xlsx"
               className="hidden"
-              onChange={(e: any) => {
+              onChange={(e) => {
                 const f = e.target.files?.[0]
                 if (f) handleFileUpload(f)
               }}
@@ -402,8 +399,9 @@ export function IntegrationsPage({
               <span className="font-mono text-[10px] text-sky-600 dark:text-sky-400">POST /api/v1/ingesta/lote</span>
             </div>
             <textarea
+              aria-label="Carga JSON directa de inventario ERP"
               value={jsonPayload}
-              onChange={(e: any) => setJsonPayload(e.target.value)}
+              onChange={(e) => setJsonPayload(e.target.value)}
               rows={6}
               className="w-full mt-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 font-mono text-[11px] text-emerald-700 dark:text-emerald-300 outline-none focus:border-emerald-500"
             />
@@ -420,7 +418,7 @@ export function IntegrationsPage({
             className="primary-button w-full text-xs mt-3"
           >
             <Icon name={canIngestData ? 'upload' : 'lock'} size={14} />
-            {canIngestData ? 'Enviar Venta POS a la API' : 'Requiere rol Gerente / Auditor'}
+            {canIngestData ? 'Enviar Venta POS a la API' : 'Requiere rol Gerente / Admin TI'}
           </button>
         </div>
       </div>

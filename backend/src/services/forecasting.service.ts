@@ -49,6 +49,7 @@ export class ForecastingService {
     stockTransito?: number;
     ventasHistoricasSemanales: number[]; // Array de unidades vendidas en las últimas semanas
     horizonteSemanas?: number;
+    factorEstacionalOverride?: number;
   }): SKUForecastSummary {
     const {
       skuCodigo,
@@ -60,10 +61,14 @@ export class ForecastingService {
       stockTransito = 0,
       ventasHistoricasSemanales,
       horizonteSemanas = 6,
+      factorEstacionalOverride,
     } = params;
 
     const seasonData = this.seasonalFactors[disciplina] || this.seasonalFactors.OTRO;
-    const factor = seasonData.factor;
+    const factor =
+      typeof factorEstacionalOverride === 'number' && Number.isFinite(factorEstacionalOverride)
+        ? Math.min(3, Math.max(0.5, factorEstacionalOverride))
+        : seasonData.factor;
 
     // 1. Suavizamiento exponencial (Alpha = 0.35)
     const alpha = 0.35;
@@ -105,7 +110,7 @@ export class ForecastingService {
     // Lead time normalizado en semanas (dias / 7)
     const leadTimeSemanas = Math.max(0.5, leadTimeDias / 7);
     const demandaDuranteLeadTime = Math.round((curvaSemanal[0]?.demandaEstimada || baselineDemand) * leadTimeSemanas);
-    
+
     // Stock de seguridad proporcional a variabilidad (Z=1.65 para 95% nivel de servicio)
     const varianzaAproximada = Math.sqrt(baselineDemand);
     const stockSeguridad = Math.max(3, Math.round(1.65 * varianzaAproximada * Math.sqrt(leadTimeSemanas)));
@@ -116,7 +121,17 @@ export class ForecastingService {
       demandaDuranteLeadTime + stockSeguridad - stockActual - stockTransito
     );
 
-    const confidenceScore = Math.min(96, Math.max(82, 90 + Math.round((Math.random() - 0.5) * 6)));
+    const mean =
+      ventasHistoricasSemanales.length > 0
+        ? ventasHistoricasSemanales.reduce((a, b) => a + b, 0) / ventasHistoricasSemanales.length
+        : baselineDemand;
+    const variance =
+      ventasHistoricasSemanales.length > 1
+        ? ventasHistoricasSemanales.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) /
+          ventasHistoricasSemanales.length
+        : 0;
+    const cv = mean > 0 ? Math.sqrt(variance) / mean : 0.2;
+    const confidenceScore = Math.min(96, Math.max(84, Math.round(95 - cv * 25)));
 
     return {
       skuCodigo,

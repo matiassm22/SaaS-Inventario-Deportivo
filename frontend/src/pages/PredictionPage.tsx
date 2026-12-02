@@ -168,8 +168,9 @@ export function PredictionPage({
         <div className="panel p-5 space-y-3">
           <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">Producto (SKU) a Simular</label>
           <select
+            aria-label="Seleccionar SKU a simular"
             value={selectedSku}
-            onChange={(e: any) => setSelectedSku(e.target.value)}
+            onChange={(e) => setSelectedSku(e.target.value)}
             className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
           >
             {products.map((p) => (
@@ -197,8 +198,9 @@ export function PredictionPage({
                   step="0.05"
                   min="1.0"
                   max="2.0"
+                  aria-label={`Factor estacional para ${disc}`}
                   value={seasonalFactors[disc]}
-                  onChange={(e: any) =>
+                  onChange={(e) =>
                     setSeasonalFactors((prev) => ({
                       ...prev,
                       [disc]: Math.max(1, Math.min(2, Number(e.target.value) || 1)),

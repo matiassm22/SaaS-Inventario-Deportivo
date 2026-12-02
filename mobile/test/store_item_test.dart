@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sportstock_mobile/features/inventory/data/inventory_api_service.dart';
 import 'package:sportstock_mobile/features/inventory/domain/models/store_item.dart';
 
 void main() {
@@ -24,7 +25,7 @@ void main() {
       expect(item.isCounted, false);
     });
 
-    test('Debe clasificar preventivo y óptimo adecuadamente', () {
+    test('Debe clasificar preventivo, óptimo y sobrestock adecuadamente', () {
       final jsonWarning = {
         'sku': 'FUT-023',
         'title': 'Balón Pro Match',
@@ -50,6 +51,19 @@ void main() {
 
       final itemOpt = StoreItem.fromJson(jsonOptimal);
       expect(itemOpt.level, AlertLevel.optimal);
+
+      final jsonOverstock = {
+        'sku': 'RN-013',
+        'title': 'Mochila Técnica Trail 30L',
+        'variant': 'RUNNING',
+        'stockActual': 54,
+        'stockMinimo': 10,
+        'etaReposicion': 'Sobrestock',
+        'level': 'overstock',
+      };
+
+      final itemOver = StoreItem.fromJson(jsonOverstock);
+      expect(itemOver.level, AlertLevel.overstock);
     });
 
     test('Debe serializar de vuelta a Map JSON preservando atributos', () {
@@ -69,6 +83,26 @@ void main() {
       expect(json['stockActual'], 18);
       expect(json['isCounted'], true);
       expect(json['level'], 'warning');
+    });
+  });
+
+  group('InventoryApiService - Seguridad JWT y Timeout Cloud', () {
+    test('Debe incluir cabecera Bearer cuando existe token y timeout >= 15s', () {
+      final service = InventoryApiService(initialToken: 'jwt.demo.token');
+      final headers = service.buildHeaders();
+
+      expect(service.isAuthenticated, true);
+      expect(headers['Authorization'], 'Bearer jwt.demo.token');
+      expect(headers['Content-Type'], 'application/json');
+      expect(InventoryApiService.requestTimeout.inSeconds, greaterThanOrEqualTo(15));
+    });
+
+    test('Debe omitir Authorization cuando no existe sesión autenticada', () {
+      final service = InventoryApiService();
+      final headers = service.buildHeaders();
+
+      expect(service.isAuthenticated, false);
+      expect(headers.containsKey('Authorization'), false);
     });
   });
 }

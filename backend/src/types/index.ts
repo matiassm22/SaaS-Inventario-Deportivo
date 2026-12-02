@@ -1,9 +1,25 @@
 import { z } from 'zod';
 
+export class HttpError extends Error {
+  public readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+  }
+}
+
+export function getErrorMessage(err: unknown, fallback = 'Error interno del servidor'): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  return fallback;
+}
+
 export type Disciplina = 'FUTBOL' | 'RUNNING' | 'FITNESS' | 'TRAIL' | 'OUTDOOR' | 'OTRO';
 export type ProductCategory = 'Calzado' | 'Ropa' | 'Accesorios';
 export type EstadoOrden = 'PENDIENTE' | 'APROBADA' | 'RECHAZADA' | 'EN_TRANSITO' | 'RECIBIDA';
-export type UserRole = 'GERENTE_OPERACIONES' | 'JEFE_TIENDA' | 'AUDITOR';
+export type UserRole = 'GERENTE_OPERACIONES' | 'ENCARGADO_TIENDA' | 'ADMIN_TI';
 
 export interface AuthUser {
   id: string;
@@ -56,7 +72,7 @@ export const CreateOrderSchema = z.object({
 export const StoreSaleSchema = z.object({
   sku_codigo: z.string().min(2),
   sucursal_id: z.string().optional(),
-  unidades: z.number().int().nonnegative(),
+  unidades: z.number().int().positive('Las unidades vendidas deben ser mayores a 0'),
 });
 
 // 5. Esquema de Ajuste Físico de Conteo en Góndola (+/-)
@@ -74,6 +90,9 @@ export const RunForecastSchema = z.object({
       FUTBOL: z.number().min(0.5).max(3).optional(),
       RUNNING: z.number().min(0.5).max(3).optional(),
       FITNESS: z.number().min(0.5).max(3).optional(),
+      TRAIL: z.number().min(0.5).max(3).optional(),
+      OUTDOOR: z.number().min(0.5).max(3).optional(),
+      OTRO: z.number().min(0.5).max(3).optional(),
     })
     .optional(),
 });
@@ -116,7 +135,7 @@ export interface StoreInventory {
   stock_seguridad: number;
   stock_transito: number;
   ventas_semanales_base: number;
-  estado_alerta: 'CRITICO' | 'PREVENTIVO' | 'OPTIMO';
+  estado_alerta: 'CRITICO' | 'PREVENTIVO' | 'OPTIMO' | 'SOBRESTOCK';
   lead_time_dias: number;
   conteo_confirmado: boolean;
   fecha_conteo?: string;

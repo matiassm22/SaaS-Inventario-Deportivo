@@ -1,4 +1,4 @@
-import { IngestionRow } from '../types/index.js';
+import { getErrorMessage, IngestionRow } from '../types/index.js';
 import { db } from './db.service.js';
 
 export type JobStatus = 'PENDIENTE' | 'EN_PROCESO' | 'COMPLETADO' | 'FALLIDO';
@@ -21,7 +21,23 @@ export interface BackgroundJob {
  * Garantiza cero bloqueos al Event Loop delegando lotes pesados a segundo plano.
  */
 export class QueueService {
+  private static readonly MAX_RETAINED_JOBS = 200;
+  private static readonly JOB_TTL_MS = 60 * 60 * 1000;
   private jobs: Map<string, BackgroundJob> = new Map();
+
+  private pruneExpiredJobs(): void {
+    const cutoff = Date.now() - QueueService.JOB_TTL_MS;
+    for (const [id, job] of this.jobs.entries()) {
+      if (job.finalizadoEn && Date.parse(job.finalizadoEn) < cutoff) {
+        this.jobs.delete(id);
+      }
+    }
+    while (this.jobs.size > QueueService.MAX_RETAINED_JOBS) {
+      const oldestKey = this.jobs.keys().next().value;
+      if (!oldestKey) break;
+      this.jobs.delete(oldestKey);
+    }
+  }
 
   /**
    * Encola un lote de ingesta masiva sin bloquear el hilo principal de la API.
@@ -44,6 +60,7 @@ export class QueueService {
       creadoEn: new Date().toISOString(),
     };
 
+    this.pruneExpiredJobs();
     this.jobs.set(job.id, job);
 
     setImmediate(async () => {
@@ -57,9 +74,9 @@ export class QueueService {
         job.progreso = 100;
         job.estado = 'COMPLETADO';
         job.finalizadoEn = new Date().toISOString();
-      } catch (err: any) {
+      } catch (err: unknown) {
         job.estado = 'FALLIDO';
-        job.error = err.message || 'Error en procesamiento asíncrono';
+        job.error = getErrorMessage(err, 'Error en procesamiento asíncrono');
         job.finalizadoEn = new Date().toISOString();
       }
     });

@@ -54,5 +54,9 @@ describe('Autenticación JWT HS256, RBAC y Aislamiento Multi-Inquilino (Regla 1)
     const spartaOrders = await db.getOrders(SPARTA_CADENA_ID);
     assert.ok(marathonOrders.every((o) => o.cadena_id === MARATHON_CADENA_ID));
     assert.ok(spartaOrders.every((o) => o.cadena_id === SPARTA_CADENA_ID));
+
+    // Verificar roles oficiales alineados al Tríptico y PostgreSQL
+    assert.strictEqual(KNOWN_USERS['tienda@marathonsports.cl'].rol, 'ENCARGADO_TIENDA');
+    assert.strictEqual(KNOWN_USERS['admin@marathonsports.cl'].rol, 'ADMIN_TI');
   });
 });

@@ -89,8 +89,9 @@ export function ReplenishmentPage({
           <Icon name="search" size={15} className="absolute left-3 top-2.5 text-slate-400 dark:text-slate-500" />
           <input
             type="text"
+            aria-label="Buscar orden por ID, SKU, producto o sucursal"
             value={search}
-            onChange={(e: any) => setSearch(e.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar por ID de orden, SKU, producto o sucursal..."
             className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-emerald-500"
           />

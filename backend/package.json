@@ -9,23 +9,23 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test dist/tests/runner.js",
     "start": "node dist/server.js",
-    "lint": "eslint src --ext .ts"
+    "lint": "tsc --noEmit --strict"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.48.0",
-    "@types/cors": "^2.8.17",
-    "@types/express": "^5.0.0",
-    "@types/multer": "^1.4.12",
-    "@types/node": "^22.13.4",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "multer": "^1.4.5-lts.1",
-    "typescript": "^5.7.3",
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "tsx": "^4.19.3"
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
   },
   "engines": {
     "node": ">=20.0.0"

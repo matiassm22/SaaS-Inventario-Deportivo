@@ -17,7 +17,7 @@ function resolveApiBaseUrl(): string {
 
 const API_BASE_URL = resolveApiBaseUrl()
 
-export type UserRole = 'GERENTE_OPERACIONES' | 'JEFE_TIENDA' | 'AUDITOR'
+export type UserRole = 'GERENTE_OPERACIONES' | 'ENCARGADO_TIENDA' | 'ADMIN_TI'
 
 export interface AuthUser {
   id: string
@@ -34,6 +34,7 @@ export interface DashboardResponse {
   persistencia?: string
   kpis: {
     skus_quiebre_critico: number
+    skus_sobrestock?: number
     demanda_proyectada_delta: string
     ordenes_sugeridas_count: number
     monto_reposicion_estimado: string
@@ -67,6 +68,7 @@ export interface DashboardResponse {
     criticos: number
     preventivos: number
     optimos: number
+    sobrestock?: number
   }
 }
 
@@ -83,14 +85,53 @@ export interface ApiActionResult<T = unknown> {
   error?: string
 }
 
-let currentToken: string | null = typeof window !== 'undefined' ? localStorage.getItem('sportstock_auth_token') : null
+function isValidJwtFormat(token: string | null): boolean {
+  return Boolean(token && token.split('.').length === 3)
+}
+
+let currentToken: string | null =
+  typeof window !== 'undefined' && isValidJwtFormat(localStorage.getItem('sportstock_auth_token'))
+    ? localStorage.getItem('sportstock_auth_token')
+    : null
+
+let offlinePendingEmail: string | null =
+  typeof window !== 'undefined' ? localStorage.getItem('sportstock_offline_email') : null
 
 function getHeaders(customHeaders: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = { ...customHeaders }
-  if (currentToken) {
+  if (currentToken && isValidJwtFormat(currentToken)) {
     headers['Authorization'] = `Bearer ${currentToken}`
   }
   return headers
+}
+
+const ENABLE_DEMO_ACCESS = import.meta.env.VITE_ENABLE_DEMO_ACCESS !== 'false'
+
+async function ensureServerToken(): Promise<void> {
+  if (!ENABLE_DEMO_ACCESS) return
+  if (currentToken && isValidJwtFormat(currentToken)) return
+  if (!offlinePendingEmail) return
+  try {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 5000)
+    const res = await fetch(`${API_BASE_URL}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: offlinePendingEmail, password: 'Password123!' }),
+      signal: controller.signal,
+    })
+    clearTimeout(timeoutId)
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.success && data.token && data.user) {
+      currentToken = data.token
+      offlinePendingEmail = null
+      localStorage.setItem('sportstock_auth_token', data.token)
+      localStorage.setItem('sportstock_auth_user', JSON.stringify(data.user))
+      localStorage.removeItem('sportstock_offline_email')
+    }
+  } catch {
+    // Servidor aún en modo offline
+  }
 }
 
 export const api = {
@@ -119,20 +160,32 @@ export const api = {
   getStoredUser(): AuthUser | null {
     try {
       const raw = localStorage.getItem('sportstock_auth_user')
-      return raw ? JSON.parse(raw) : null
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      if (parsed.rol === 'JEFE_TIENDA') parsed.rol = 'ENCARGADO_TIENDA'
+      if (parsed.rol === 'AUDITOR') parsed.rol = 'ADMIN_TI'
+      return parsed
     } catch {
       return null
     }
   },
 
-  setSession(token: string | null, user: AuthUser | null) {
-    currentToken = token
-    if (token && user) {
-      localStorage.setItem('sportstock_auth_token', token)
+  setSession(token: string | null, user: AuthUser | null, offlineEmail: string | null = null) {
+    currentToken = isValidJwtFormat(token) ? token : null
+    offlinePendingEmail = offlineEmail
+    if (user) {
       localStorage.setItem('sportstock_auth_user', JSON.stringify(user))
+      if (currentToken) {
+        localStorage.setItem('sportstock_auth_token', currentToken)
+        localStorage.removeItem('sportstock_offline_email')
+      } else {
+        localStorage.removeItem('sportstock_auth_token')
+        if (offlineEmail) localStorage.setItem('sportstock_offline_email', offlineEmail)
+      }
     } else {
       localStorage.removeItem('sportstock_auth_token')
       localStorage.removeItem('sportstock_auth_user')
+      localStorage.removeItem('sportstock_offline_email')
     }
   },
 
@@ -152,16 +205,24 @@ export const api = {
         id: 'u-102',
         email: 'tienda@marathonsports.cl',
         nombre: 'Encargado Tienda Costanera',
-        rol: 'JEFE_TIENDA',
+        rol: 'ENCARGADO_TIENDA',
         cadena_id: '11111111-1111-1111-1111-111111111111',
         cadena_nombre: 'Marathon Sports Chile',
         sucursal_id: 'SUC-01',
       },
+      'admin@marathonsports.cl': {
+        id: 'u-103',
+        email: 'admin@marathonsports.cl',
+        nombre: 'Administrador TI / Datos',
+        rol: 'ADMIN_TI',
+        cadena_id: '11111111-1111-1111-1111-111111111111',
+        cadena_nombre: 'Marathon Sports Chile',
+      },
       'auditor@marathonsports.cl': {
         id: 'u-103',
         email: 'auditor@marathonsports.cl',
-        nombre: 'Auditor Financiero',
-        rol: 'AUDITOR',
+        nombre: 'Administrador TI / Datos',
+        rol: 'ADMIN_TI',
         cadena_id: '11111111-1111-1111-1111-111111111111',
         cadena_nombre: 'Marathon Sports Chile',
       },
@@ -177,7 +238,7 @@ export const api = {
 
     try {
       const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 6500)
+      const timeoutId = setTimeout(() => controller.abort(), 15000)
 
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
@@ -189,16 +250,15 @@ export const api = {
 
       const data = await res.json()
       if (res.ok && data.success && data.token && data.user) {
-        this.setSession(data.token, data.user)
+        this.setSession(data.token, data.user, null)
         return { success: true, user: data.user, token: data.token }
       }
       return { success: false, error: data.detail || data.error || 'Credenciales inválidas' }
     } catch {
-      if (KNOWN_DEMO_USERS[normalizedEmail] && password === 'Password123!') {
+      if (ENABLE_DEMO_ACCESS && KNOWN_DEMO_USERS[normalizedEmail] && password === 'Password123!') {
         const fallbackUser = KNOWN_DEMO_USERS[normalizedEmail]
-        const syntheticToken = btoa(JSON.stringify({ ...fallbackUser, exp: Date.now() + 86400000 }))
-        this.setSession(syntheticToken, fallbackUser)
-        return { success: true, user: fallbackUser, token: syntheticToken }
+        this.setSession(null, fallbackUser, normalizedEmail)
+        return { success: true, user: fallbackUser }
       }
       return {
         success: false,
@@ -225,7 +285,7 @@ export const api = {
     }
   },
 
-  async getCatalog(sucursalId?: string): Promise<any[] | null> {
+  async getCatalog(sucursalId?: string): Promise<Array<Record<string, unknown>> | null> {
     try {
       const qs = sucursalId && sucursalId !== 'TODAS' ? `?sucursal_id=${encodeURIComponent(sucursalId)}` : ''
       const res = await fetch(`${API_BASE_URL}/inventario${qs}`, {
@@ -233,13 +293,13 @@ export const api = {
       })
       if (!res.ok) return null
       const json = await res.json()
-      return Array.isArray(json.data) ? json.data : null
+      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
     } catch {
       return null
     }
   },
 
-  async getOrders(estado?: string): Promise<any[] | null> {
+  async getOrders(estado?: string): Promise<Array<Record<string, unknown>> | null> {
     try {
       const qs = estado ? `?estado=${encodeURIComponent(estado)}` : ''
       const res = await fetch(`${API_BASE_URL}/ordenes${qs}`, {
@@ -247,7 +307,7 @@ export const api = {
       })
       if (!res.ok) return null
       const json = await res.json()
-      return Array.isArray(json.data) ? json.data : null
+      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
     } catch {
       return null
     }
@@ -258,8 +318,9 @@ export const api = {
     sucursal_id?: string
     cantidad_sugerida: number
     evento_estacional?: string
-  }): Promise<ApiActionResult<any>> {
+  }): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/ordenes`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -277,8 +338,9 @@ export const api = {
     orderId: string,
     estado: 'APROBADA' | 'RECHAZADA',
     cantidadAprobada?: number
-  ): Promise<ApiActionResult<any>> {
+  ): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/ordenes/${encodeURIComponent(orderId)}/estado`, {
         method: 'PATCH',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -305,6 +367,7 @@ export const api = {
     factores?: Record<'FUTBOL' | 'RUNNING' | 'FITNESS', number>
   ): Promise<ApiActionResult<{ skus_analizados: number; tiempo_segundos: string; ordenes_generadas: number }>> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/predicciones/ejecutar`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -333,6 +396,7 @@ export const api = {
     message?: string
   }> {
     try {
+      await ensureServerToken()
       const formData = new FormData()
       formData.append('archivo', file)
 
@@ -381,6 +445,7 @@ export const api = {
     message?: string
   }> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/ingesta/lote`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -409,20 +474,29 @@ export const api = {
     }
   },
 
-  async recordStoreSale(skuCodigo: string, unidades: number, sucursalId?: string): Promise<{ success: boolean; newStock?: number }> {
+  async recordStoreSale(
+    skuCodigo: string,
+    unidades: number,
+    sucursalId?: string
+  ): Promise<{ ok: boolean; offline?: boolean; status?: number; newStock?: number; error?: string }> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/tienda/venta`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ sku_codigo: skuCodigo, unidades, sucursal_id: sucursalId }),
       })
-      const json = await res.json()
+      const json = await res.json().catch(() => ({}))
       if (res.ok) {
-        return { success: true, newStock: json.data?.stock_actual }
+        return { ok: true, status: res.status, newStock: json.data?.stock_actual }
       }
-      return { success: false }
+      return {
+        ok: false,
+        status: res.status,
+        error: json.detail || json.error || 'No autorizado para registrar ventas en tienda.',
+      }
     } catch {
-      return { success: false }
+      return { ok: false, offline: true, error: 'Backend no disponible.' }
     }
   },
 
@@ -431,8 +505,9 @@ export const api = {
     stockActual: number,
     responsable?: string,
     sucursalId?: string
-  ): Promise<ApiActionResult<any>> {
+  ): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/tienda/inventario/${encodeURIComponent(skuCodigo)}`, {
         method: 'PATCH',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -464,27 +539,27 @@ export const api = {
     }
   },
 
-  async getAuditLogs(): Promise<any[] | null> {
+  async getAuditLogs(): Promise<Array<Record<string, unknown>> | null> {
     try {
       const res = await fetch(`${API_BASE_URL}/integraciones/auditoria`, {
         headers: getHeaders(),
       })
       if (!res.ok) return null
       const json = await res.json()
-      return json.data
+      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
     } catch {
       return null
     }
   },
 
-  async getEmployeeAuditLogs(): Promise<any[] | null> {
+  async getEmployeeAuditLogs(): Promise<Array<Record<string, unknown>> | null> {
     try {
       const res = await fetch(`${API_BASE_URL}/auditoria/empleados`, {
         headers: getHeaders(),
       })
       if (!res.ok) return null
       const json = await res.json()
-      return Array.isArray(json.data) ? json.data : null
+      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
     } catch {
       return null
     }
@@ -496,8 +571,9 @@ export const api = {
     sucursal?: string
     terminal?: string
     estado?: string
-  }): Promise<ApiActionResult<any>> {
+  }): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
+      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/auditoria/empleados`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),

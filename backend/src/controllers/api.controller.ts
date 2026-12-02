@@ -6,19 +6,31 @@ import { queueService } from '../services/queue.service.js';
 import {
   CreateOrderSchema,
   EmployeeAuditSchema,
+  getErrorMessage,
+  HttpError,
   LoginSchema,
   OrderStatusUpdateSchema,
   RunForecastSchema,
   StoreCountAdjustSchema,
   StoreSaleSchema,
 } from '../types/index.js';
-import { KNOWN_USERS, generateToken, AuthenticatedRequest } from '../middlewares/auth.middleware.js';
+import {
+  KNOWN_USERS,
+  generateToken,
+  verifyUserPassword,
+  AuthenticatedRequest,
+} from '../middlewares/auth.middleware.js';
 import { config } from '../config/env.js';
 
 const forecasting = new ForecastingService();
 
 function resolveTenantId(req: AuthenticatedRequest): string {
   return req.tenantId || req.user?.cadena_id || config.defaultCadenaId;
+}
+
+function getRouteParam(val: string | string[] | undefined): string {
+  if (Array.isArray(val)) return val[0] ?? '';
+  return val ?? '';
 }
 
 export class ApiController {
@@ -34,6 +46,7 @@ export class ApiController {
       const criticalSkus = inventory.filter((i) => i.estado_alerta === 'CRITICO').length;
       const warningSkus = inventory.filter((i) => i.estado_alerta === 'PREVENTIVO').length;
       const optimalSkus = inventory.filter((i) => i.estado_alerta === 'OPTIMO').length;
+      const overstockSkus = inventory.filter((i) => i.estado_alerta === 'SOBRESTOCK').length;
       const pendingOrders = orders.filter((o) => o.estado === 'PENDIENTE');
 
       const totalReposicionCLP = pendingOrders.reduce((acc, o) => {
@@ -60,6 +73,7 @@ export class ApiController {
           persistencia: db.isSupabaseActive() ? 'SUPABASE_POSTGRESQL' : 'MEMORIA_MULTI_TENANT',
           kpis: {
             skus_quiebre_critico: criticalSkus,
+            skus_sobrestock: overstockSkus,
             demanda_proyectada_delta: '+18,5%',
             ordenes_sugeridas_count: pendingOrders.length,
             monto_reposicion_estimado: `$${(totalReposicionCLP / 1000000).toFixed(1).replace('.', ',')}M`,
@@ -72,6 +86,7 @@ export class ApiController {
             criticos: criticalSkus,
             preventivos: warningSkus,
             optimos: optimalSkus,
+            sobrestock: overstockSkus,
           },
           insight: {
             titulo: 'Insight de SportStock',
@@ -79,8 +94,8 @@ export class ApiController {
           },
         },
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -91,8 +106,8 @@ export class ApiController {
       const sucursalId = req.query.sucursal_id ? String(req.query.sucursal_id) : undefined;
       const items = await db.getInventory(cadenaId, sucursalId);
       return res.json({ success: true, data: items });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -103,8 +118,8 @@ export class ApiController {
       const estado = req.query.estado ? String(req.query.estado) : undefined;
       const orders = await db.getOrders(cadenaId, estado);
       return res.json({ success: true, data: orders });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -130,8 +145,9 @@ export class ApiController {
       });
 
       return res.status(201).json({ success: true, data: order });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -139,7 +155,7 @@ export class ApiController {
   public static async updateOrderStatus(req: AuthenticatedRequest, res: Response) {
     try {
       const cadenaId = resolveTenantId(req);
-      const { id } = req.params;
+      const id = getRouteParam(req.params.id);
       const validation = OrderStatusUpdateSchema.safeParse(req.body);
 
       if (!validation.success) {
@@ -159,8 +175,9 @@ export class ApiController {
         data: updatedOrder,
         mensaje: `Orden ${id} actualizada con éxito a estado ${estado}.`,
       });
-    } catch (err: any) {
-      return res.status(404).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 404;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -178,12 +195,13 @@ export class ApiController {
       }
 
       const start = performance.now();
-      const { horizonte_semanas } = validation.data;
+      const { horizonte_semanas, factores_estacionales } = validation.data;
       const inventory = await db.getInventory(cadenaId);
       const existingOrders = await db.getOrders(cadenaId, 'PENDIENTE');
       const createdOrders = [];
 
       for (const item of inventory) {
+        const customFactor = factores_estacionales?.[item.disciplina];
         const forecast = forecasting.calculateSKUForecast({
           skuCodigo: item.sku_codigo,
           nombre: item.nombre,
@@ -199,6 +217,7 @@ export class ApiController {
             item.ventas_semanales_base,
           ],
           horizonteSemanas: horizonte_semanas,
+          factorEstacionalOverride: customFactor,
         });
 
         if (item.stock_actual <= item.stock_minimo && forecast.cantidadSugerida > 0) {
@@ -237,8 +256,9 @@ export class ApiController {
           nuevas_ordenes: createdOrders,
         },
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -288,7 +308,7 @@ export class ApiController {
       await db.saveIngestionBatch(cadenaId, result.lotCode, result.source, result.validRows, result.errors);
       await db.addEmployeeAuditLog(cadenaId, {
         empleado: req.user?.nombre || 'Sistema Ingesta',
-        rol: req.user?.rol || 'AUDITOR',
+        rol: req.user?.rol || 'ADMIN_TI',
         tipo_gestion: 'Ingesta de Lote',
         sucursal: 'Central',
         terminal: result.source,
@@ -307,8 +327,9 @@ export class ApiController {
           errores: result.errors,
         },
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -333,8 +354,9 @@ export class ApiController {
         data: updatedItem,
         mensaje: `Venta registrada. Stock actualizado de ${sku_codigo}: ${updatedItem.stock_actual} u.`,
       });
-    } catch (err: any) {
-      return res.status(422).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 422;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -342,7 +364,7 @@ export class ApiController {
   public static async adjustStoreCount(req: AuthenticatedRequest, res: Response) {
     try {
       const cadenaId = resolveTenantId(req);
-      const { sku } = req.params;
+      const sku = getRouteParam(req.params.sku);
       const validation = StoreCountAdjustSchema.safeParse(req.body);
       if (!validation.success) {
         return res.status(400).json({
@@ -366,8 +388,9 @@ export class ApiController {
         data: updatedItem,
         mensaje: `Conteo físico de ${sku} actualizado a ${updatedItem.stock_actual} u.`,
       });
-    } catch (err: any) {
-      return res.status(404).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const status = err instanceof HttpError ? err.statusCode : 404;
+      return res.status(status).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -377,8 +400,8 @@ export class ApiController {
       const cadenaId = resolveTenantId(req);
       const lots = await db.getAuditLots(cadenaId);
       return res.json({ success: true, data: lots });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -388,8 +411,8 @@ export class ApiController {
       const cadenaId = resolveTenantId(req);
       const logs = await db.getEmployeeAuditLogs(cadenaId);
       return res.json({ success: true, data: logs });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -413,8 +436,8 @@ export class ApiController {
       });
 
       return res.status(201).json({ success: true, data: created });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -425,8 +448,8 @@ export class ApiController {
       const sucursalId = req.query.sucursal_id ? String(req.query.sucursal_id) : undefined;
       const items = await db.getStoreInventory(cadenaId, sucursalId);
       return res.json({ success: true, data: items });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -445,10 +468,10 @@ export class ApiController {
       }
 
       const { email, password } = validation.data;
-      const user = KNOWN_USERS[email.toLowerCase()];
-      const expectedPassword = process.env.DEMO_PASSWORD || 'Password123!';
+      const normalizedEmail = email.toLowerCase();
+      const user = KNOWN_USERS[normalizedEmail];
 
-      if (!user || password !== expectedPassword) {
+      if (!user || !verifyUserPassword(normalizedEmail, password)) {
         return res.status(401).json({
           type: 'https://api.sportstock.ai/errors/unauthorized',
           title: 'Autenticación Fallida',
@@ -465,8 +488,8 @@ export class ApiController {
         user,
         mensaje: `Bienvenido(a), ${user.nombre}. Sesión iniciada como ${user.rol}.`,
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   }
 
@@ -481,7 +504,7 @@ export class ApiController {
   // 16. GET /api/v1/trabajos/:id/estado
   public static async getJobStatus(req: AuthenticatedRequest, res: Response) {
     const cadenaId = resolveTenantId(req);
-    const { id } = req.params;
+    const id = getRouteParam(req.params.id);
     const job = queueService.getJob(id, cadenaId);
     if (!job) {
       return res.status(404).json({

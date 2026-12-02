@@ -18,6 +18,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
 
   List<StoreItem> _items = [];
   bool _isLoading = false;
+  bool _isOffline = false;
   String _searchQuery = '';
 
   @override
@@ -38,8 +39,19 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
     if (mounted) {
       setState(() {
         _items = items;
+        _isOffline = _apiService.lastFetchWasOffline;
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _showLoginDialog() async {
+    final loggedIn = await showDialog<bool>(
+      context: context,
+      builder: (_) => _StoreLoginDialog(apiService: _apiService),
+    );
+    if (loggedIn == true && mounted) {
+      await _loadInventory();
     }
   }
 
@@ -69,18 +81,73 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
 
   Future<void> _handleConfirmItem(StoreItem item) async {
     setState(() => item.isCounted = !item.isCounted);
-    await _apiService.recordStoreSale(item.sku, 0);
+    final result = await _apiService.adjustStoreCount(item.sku, item.stockActual);
 
     if (mounted) {
       final palette = AppColors.of(context);
+      final feedback = result.success
+          ? 'Conteo verificado y sincronizado para ${item.sku} (${item.stockActual} u.)'
+          : (result.message ?? 'Conteo marcado localmente para ${item.sku}');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Conteo verificado en rack para ${item.sku}',
+            feedback,
             style: TextStyle(color: palette.textPrimary),
           ),
           backgroundColor: palette.surface,
-          duration: const Duration(seconds: 2),
+          action: result.requiresAuth
+              ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
+              : null,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleRecordSale(StoreItem item) async {
+    if (item.stockActual <= 0) return;
+
+    final previousStock = item.stockActual;
+    final previousLevel = item.level;
+
+    setState(() {
+      item.stockActual = item.stockActual - 1;
+      if (item.stockActual == 0 || item.stockActual <= (item.stockMinimo * 0.5).ceil()) {
+        item.level = AlertLevel.critical;
+      } else if (item.stockActual <= item.stockMinimo) {
+        item.level = AlertLevel.warning;
+      } else if (item.stockMinimo > 0 && item.stockActual > item.stockMinimo * 2.5) {
+        item.level = AlertLevel.overstock;
+      } else {
+        item.level = AlertLevel.optimal;
+      }
+    });
+
+    final result = await _apiService.recordStoreSale(item.sku, 1);
+
+    if (result.requiresAuth && mounted) {
+      setState(() {
+        item.stockActual = previousStock;
+        item.level = previousLevel;
+      });
+    }
+
+    if (mounted) {
+      final palette = AppColors.of(context);
+      final feedback = result.success
+          ? 'Venta registrada (-1 u.) en ${item.sku}. Stock actual: ${item.stockActual} u.'
+          : (result.message ?? 'No fue posible sincronizar la venta.');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            feedback,
+            style: TextStyle(color: palette.textPrimary),
+          ),
+          backgroundColor: palette.surface,
+          action: result.requiresAuth
+              ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
+              : null,
+          duration: const Duration(seconds: 3),
         ),
       );
     }
@@ -100,6 +167,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
     final criticalCount = _items.where((x) => x.level == AlertLevel.critical).length;
     final warningCount = _items.where((x) => x.level == AlertLevel.warning).length;
     final optimalCount = _items.where((x) => x.level == AlertLevel.optimal).length;
+    final overstockCount = _items.where((x) => x.level == AlertLevel.overstock).length;
 
     return Scaffold(
       backgroundColor: palette.background,
@@ -133,11 +201,19 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
             tooltip: 'Escanear SKU',
             onPressed: _openScanner,
           ),
+          IconButton(
+            icon: Icon(
+              _apiService.isAuthenticated ? Icons.verified_user_outlined : Icons.login,
+              color: _apiService.isAuthenticated ? palette.optimalGreen : palette.warningAmber,
+            ),
+            tooltip: _apiService.isAuthenticated ? 'Sesión autenticada' : 'Iniciar sesión JWT',
+            onPressed: _showLoginDialog,
+          ),
           CircleAvatar(
             radius: 16,
             backgroundColor: palette.optimalGreenBg,
             child: Text(
-              'MG',
+              'ET',
               style: TextStyle(fontSize: 10, color: palette.optimalGreen, fontWeight: FontWeight.bold),
             ),
           ),
@@ -161,13 +237,44 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Saludo de turno
-              Text(
-                'Hola, Matías',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: palette.textPrimary),
+              // Saludo de turno y estado de conectividad
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Hola, ${_apiService.userName}',
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: palette.textPrimary),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_apiService.cadenaNombre} · Turno mañana',
+                          style: TextStyle(fontSize: 12, color: palette.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _isOffline ? palette.warningAmberBg : palette.optimalGreenBg,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      _isOffline ? 'Modo offline' : 'Cloud activo',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: _isOffline ? palette.warningAmber : palette.optimalGreen,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              Text('Turno mañana · 08:00–16:00', style: TextStyle(fontSize: 12, color: palette.textMuted)),
               const SizedBox(height: 16),
 
               // Semáforo dinámico de contadores
@@ -186,6 +293,8 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                     _buildCounter(palette, '$warningCount', 'Preventivos', palette.warningAmber),
                     _buildDivider(palette),
                     _buildCounter(palette, '$optimalCount', 'Óptimos', palette.optimalGreen),
+                    _buildDivider(palette),
+                    _buildCounter(palette, '$overstockCount', 'Sobrestock', palette.overstockBlue),
                   ],
                 ),
               ),
@@ -303,6 +412,29 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
   Widget _buildAlertCard(AppPalette palette, StoreItem item) {
     final isCritical = item.level == AlertLevel.critical;
     final isWarning = item.level == AlertLevel.warning;
+    final isOverstock = item.level == AlertLevel.overstock;
+
+    final badgeBg = isCritical
+        ? palette.criticalRedBg
+        : isWarning
+            ? palette.warningAmberBg
+            : isOverstock
+                ? palette.overstockBlueBg
+                : palette.optimalGreenBg;
+    final badgeFg = isCritical
+        ? palette.criticalRed
+        : isWarning
+            ? palette.warningAmber
+            : isOverstock
+                ? palette.overstockBlue
+                : palette.optimalGreen;
+    final badgeText = isCritical
+        ? 'Quiebre inminente'
+        : isWarning
+            ? 'Preventivo'
+            : isOverstock
+                ? 'Sobrestock'
+                : 'Óptimo';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -321,27 +453,15 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: isCritical
-                      ? palette.criticalRedBg
-                      : isWarning
-                          ? palette.warningAmberBg
-                          : palette.optimalGreenBg,
+                  color: badgeBg,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  isCritical
-                      ? 'Quiebre inminente'
-                      : isWarning
-                          ? 'Preventivo'
-                          : 'Óptimo',
+                  badgeText,
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.bold,
-                    color: isCritical
-                        ? palette.criticalRed
-                        : isWarning
-                            ? palette.warningAmber
-                            : palette.optimalGreen,
+                    color: badgeFg,
                   ),
                 ),
               ),
@@ -369,11 +489,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
-                        color: isCritical
-                            ? palette.criticalRed
-                            : isWarning
-                                ? palette.warningAmber
-                                : palette.optimalGreen,
+                        color: badgeFg,
                       ),
                     ),
                   ],
@@ -399,33 +515,163 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Botón Confirmar Conteo
-          SizedBox(
-            width: double.infinity,
-            height: 38,
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: item.isCounted ? palette.textMuted : palette.optimalGreen,
-                side: BorderSide(color: item.isCounted ? palette.border : palette.optimalGreen),
-                backgroundColor: item.isCounted ? palette.optimalGreenBg : Colors.transparent,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              onPressed: () => _handleConfirmItem(item),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (item.isCounted) const Icon(Icons.check, size: 16),
-                  if (item.isCounted) const SizedBox(width: 6),
-                  Text(
-                    item.isCounted ? 'Conteo confirmado' : 'Confirmar conteo en rack',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+          // Acciones: Confirmar Conteo y Registrar Venta (-1)
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: SizedBox(
+                  height: 38,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: item.isCounted ? palette.textMuted : palette.optimalGreen,
+                      side: BorderSide(color: item.isCounted ? palette.border : palette.optimalGreen),
+                      backgroundColor: item.isCounted ? palette.optimalGreenBg : Colors.transparent,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () => _handleConfirmItem(item),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (item.isCounted) const Icon(Icons.check, size: 15),
+                        if (item.isCounted) const SizedBox(width: 4),
+                        Text(
+                          item.isCounted ? 'Confirmado' : 'Confirmar rack',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: 38,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: palette.overstockBlue,
+                      side: BorderSide(color: palette.overstockBlue),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: item.stockActual > 0 ? () => _handleRecordSale(item) : null,
+                    child: const Text(
+                      'Venta (-1)',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StoreLoginDialog extends StatefulWidget {
+  final InventoryApiService apiService;
+
+  const _StoreLoginDialog({required this.apiService});
+
+  @override
+  State<_StoreLoginDialog> createState() => _StoreLoginDialogState();
+}
+
+class _StoreLoginDialogState extends State<_StoreLoginDialog> {
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _passCtrl;
+  String? _errorMsg;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailCtrl = TextEditingController(text: 'tienda@marathonsports.cl');
+    _passCtrl = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _emailCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _submitting = true;
+      _errorMsg = null;
+    });
+    final res = await widget.apiService.authenticate(
+      email: _emailCtrl.text,
+      password: _passCtrl.text,
+    );
+    if (!mounted) return;
+    if (res.success) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() {
+        _submitting = false;
+        _errorMsg = res.error ?? 'Error de autenticación';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppColors.of(context);
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      title: Text(
+        'Sesión de Tienda (JWT)',
+        style: TextStyle(color: palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_errorMsg != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(_errorMsg!, style: TextStyle(color: palette.criticalRed, fontSize: 12)),
+            ),
+          TextField(
+            controller: _emailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            style: TextStyle(color: palette.textPrimary, fontSize: 13),
+            decoration: InputDecoration(
+              labelText: 'Correo corporativo',
+              labelStyle: TextStyle(color: palette.textMuted, fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _passCtrl,
+            obscureText: true,
+            style: TextStyle(color: palette.textPrimary, fontSize: 13),
+            decoration: InputDecoration(
+              labelText: 'Contraseña',
+              labelStyle: TextStyle(color: palette.textMuted, fontSize: 12),
             ),
           ),
         ],
       ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: palette.optimalGreen),
+          onPressed: _submitting ? null : _submit,
+          child: Text(
+            _submitting ? 'Verificando...' : 'Ingresar',
+            style: TextStyle(color: palette.accentForeground),
+          ),
+        ),
+      ],
     );
   }
 }

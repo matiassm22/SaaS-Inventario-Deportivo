@@ -44,4 +44,57 @@ describe('Motor Predictivo y Fórmula de Reposición (Regla de Negocio 3)', () =
     assert.strictEqual(forecast.cantidadSugerida, 0, 'Un SKU con stock abundante debe arrojar 0 unidades sugeridas');
     assert.strictEqual(forecast.curvaSemanal.length, 4);
   });
+
+  it('RNF-02: Debe procesar un lote de 500 SKUs en menos de 3.000 ms', () => {
+    const disciplinas = ['RUNNING', 'FUTBOL', 'FITNESS', 'TRAIL', 'OUTDOOR'] as const;
+    const start = performance.now();
+
+    const results = Array.from({ length: 500 }, (_, idx) =>
+      forecasting.calculateSKUForecast({
+        skuCodigo: `SKU-${String(idx + 1).padStart(4, '0')}`,
+        nombre: `Producto Deportivo ${idx + 1}`,
+        disciplina: disciplinas[idx % disciplinas.length],
+        sucursalId: `SUC-0${(idx % 3) + 1}`,
+        leadTimeDias: 2 + (idx % 3),
+        stockActual: (idx % 40) + 1,
+        stockTransito: 0,
+        ventasHistoricasSemanales: [12, 15, 14, 18, 21, 23],
+        horizonteSemanas: 8,
+      })
+    );
+
+    const elapsedMs = performance.now() - start;
+
+    assert.strictEqual(results.length, 500);
+    assert.strictEqual(results[0].curvaSemanal.length, 8);
+    assert.ok(elapsedMs < 3000, `RNF-02 excedido: 500 SKUs tardaron ${elapsedMs.toFixed(2)} ms`);
+  });
+
+  it('Debe respetar multiplicadores estacionales personalizados (factorEstacionalOverride)', () => {
+    const base = forecasting.calculateSKUForecast({
+      skuCodigo: 'RUN-001',
+      nombre: 'Nike Vaporfly 3',
+      disciplina: 'RUNNING',
+      sucursalId: 'SUC-01',
+      leadTimeDias: 3,
+      stockActual: 3,
+      ventasHistoricasSemanales: [20, 20, 20, 20],
+      horizonteSemanas: 4,
+      factorEstacionalOverride: 1.0,
+    });
+
+    const peak = forecasting.calculateSKUForecast({
+      skuCodigo: 'RUN-001',
+      nombre: 'Nike Vaporfly 3',
+      disciplina: 'RUNNING',
+      sucursalId: 'SUC-01',
+      leadTimeDias: 3,
+      stockActual: 3,
+      ventasHistoricasSemanales: [20, 20, 20, 20],
+      horizonteSemanas: 4,
+      factorEstacionalOverride: 1.8,
+    });
+
+    assert.ok(peak.demandaAcumulada > base.demandaAcumulada, 'Un factor estacional mayor debe elevar la demanda proyectada');
+  });
 });

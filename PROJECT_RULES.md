@@ -3,7 +3,7 @@
 
 > **Vigencia**: Noviembre 2026 — Versión 1.0  
 > **Ámbito de Aplicación**: Todo el código fuente, migraciones de base de datos, APIs, modelos predictivos e interfaces del repositorio.  
-> **Audiencia**: Equipo de Ingeniería de Software (Irían López, Matías Muñoz, Gonzalo Rivera, Jorge Hormazábal, Joyce Honores).
+> **Audiencia**: Equipo de Ingeniería de Software (Irían López, Matías Muñoz, Renato Nuñez, Jorge Hormazábal, Joyce Honores).
 
 ---
 

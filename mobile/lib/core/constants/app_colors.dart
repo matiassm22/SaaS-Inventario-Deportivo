@@ -10,6 +10,8 @@ class AppPalette {
   final Color warningAmberBg;
   final Color optimalGreen;
   final Color optimalGreenBg;
+  final Color overstockBlue;
+  final Color overstockBlueBg;
   final Color accentForeground;
   final Color textPrimary;
   final Color textSecondary;
@@ -25,6 +27,8 @@ class AppPalette {
     required this.warningAmberBg,
     required this.optimalGreen,
     required this.optimalGreenBg,
+    required this.overstockBlue,
+    required this.overstockBlueBg,
     required this.accentForeground,
     required this.textPrimary,
     required this.textSecondary,
@@ -41,6 +45,8 @@ class AppPalette {
     warningAmberBg: Color(0xFFFFFBEB),
     optimalGreen: Color(0xFF059669),
     optimalGreenBg: Color(0xFFECFDF5),
+    overstockBlue: Color(0xFF0284C7),
+    overstockBlueBg: Color(0xFFE0F2FE),
     accentForeground: Color(0xFFFFFFFF),
     textPrimary: Color(0xFF0F172A),
     textSecondary: Color(0xFF334155),
@@ -57,6 +63,8 @@ class AppPalette {
     warningAmberBg: Color(0xFF451A03),
     optimalGreen: Color(0xFF10B981),
     optimalGreenBg: Color(0xFF064E3B),
+    overstockBlue: Color(0xFF38BDF8),
+    overstockBlueBg: Color(0xFF0C4A6E),
     accentForeground: Color(0xFF042F22),
     textPrimary: Color(0xFFF9FAFB),
     textSecondary: Color(0xFF9CA3AF),

@@ -6,7 +6,7 @@ import { BRANCHES } from '../data/seedCatalog'
 import { Icon } from '../components/Icons'
 import { AdjustCountModal, TeamModal } from '../components/Modals'
 
-type KpiFilter = 'ALL' | 'CRITICO' | 'PREVENTIVO' | 'OPTIMO'
+type KpiFilter = 'ALL' | 'CRITICO' | 'PREVENTIVO' | 'OPTIMO' | 'SOBRESTOCK'
 type StatusTab = 'ALL' | 'CONFIRMADOS' | 'PENDIENTES'
 
 export function StoreAppPage({
@@ -16,6 +16,7 @@ export function StoreAppPage({
   canAdjustStore,
   onRequireLogin,
   onConfirmStockCount,
+  onRecordStoreSale,
   onShowToast,
 }: {
   products: CatalogProduct[]
@@ -24,6 +25,7 @@ export function StoreAppPage({
   canAdjustStore: boolean
   onRequireLogin: () => void
   onConfirmStockCount: (skuId: string, newStock: number | null, responsible: string) => void
+  onRecordStoreSale: (skuId: string, units?: number) => void
   onShowToast: (msg: string, type?: 'success' | 'info' | 'warning' | 'error') => void
 }) {
   const { resolvedTheme, toggleTheme } = useTheme()
@@ -53,9 +55,12 @@ export function StoreAppPage({
     const preventivos = branchItems.filter(
       (p) => p.stock_actual > p.stock_minimo * 0.5 && p.stock_actual <= p.stock_minimo
     ).length
-    const optimos = branchItems.filter((p) => p.stock_actual > p.stock_minimo).length
+    const sobrestock = branchItems.filter((p) => p.stock_minimo > 0 && p.stock_actual > p.stock_minimo * 2.5).length
+    const optimos = branchItems.filter(
+      (p) => p.stock_actual > p.stock_minimo && !(p.stock_minimo > 0 && p.stock_actual > p.stock_minimo * 2.5)
+    ).length
     const confirmados = branchItems.filter((p) => p.conteo_confirmado).length
-    return { criticos, preventivos, optimos, confirmados, total: branchItems.length }
+    return { criticos, preventivos, optimos, sobrestock, confirmados, total: branchItems.length }
   }, [branchItems])
 
   const filteredItems = useMemo(() => {
@@ -69,12 +74,14 @@ export function StoreAppPage({
 
       const isCrit = p.stock_actual === 0 || p.stock_actual <= p.stock_minimo * 0.5
       const isPrev = p.stock_actual > p.stock_minimo * 0.5 && p.stock_actual <= p.stock_minimo
-      const isOpt = p.stock_actual > p.stock_minimo
+      const isOver = p.stock_minimo > 0 && p.stock_actual > p.stock_minimo * 2.5
+      const isOpt = p.stock_actual > p.stock_minimo && !isOver
 
       let matchKpi = true
       if (filterKPI === 'CRITICO') matchKpi = isCrit
       else if (filterKPI === 'PREVENTIVO') matchKpi = isPrev
       else if (filterKPI === 'OPTIMO') matchKpi = isOpt
+      else if (filterKPI === 'SOBRESTOCK') matchKpi = isOver
 
       let matchStatus = true
       if (statusTab === 'CONFIRMADOS') matchStatus = p.conteo_confirmado
@@ -86,7 +93,7 @@ export function StoreAppPage({
 
   const handleQuickConfirm = async (item: CatalogProduct) => {
     if (!canAdjustStore) {
-      onShowToast('Inicia sesión como JEFE_TIENDA o GERENTE_OPERACIONES para confirmar stock.', 'warning')
+      onShowToast('Inicia sesión como ENCARGADO_TIENDA o GERENTE_OPERACIONES para confirmar stock.', 'warning')
       onRequireLogin()
       return
     }
@@ -95,7 +102,7 @@ export function StoreAppPage({
 
   const handleAdjustConfirm = async (skuId: string, newCount: number) => {
     if (!canAdjustStore) {
-      onShowToast('Inicia sesión como JEFE_TIENDA o GERENTE_OPERACIONES para ajustar stock.', 'warning')
+      onShowToast('Inicia sesión como ENCARGADO_TIENDA o GERENTE_OPERACIONES para ajustar stock.', 'warning')
       onRequireLogin()
       return
     }
@@ -145,8 +152,9 @@ export function StoreAppPage({
           </button>
 
           <select
+            aria-label="Seleccionar sucursal de tienda"
             value={selectedBranchId}
-            onChange={(e: any) => setSelectedBranchId(e.target.value)}
+            onChange={(e) => setSelectedBranchId(e.target.value)}
             className="select-pill outline-none cursor-pointer"
           >
             {BRANCHES.map((b) => (
@@ -200,7 +208,9 @@ export function StoreAppPage({
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
+                      type="button"
                       onClick={toggleTheme}
+                      aria-label={resolvedTheme === 'dark' ? 'Cambiar a modo claro en tienda' : 'Cambiar a modo oscuro en tienda'}
                       title={resolvedTheme === 'dark' ? 'Modo Claro en Tienda' : 'Modo Oscuro en Tienda'}
                       className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 grid place-items-center transition-colors"
                     >
@@ -222,12 +232,14 @@ export function StoreAppPage({
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={(e: any) => setSearchQuery(e.target.value)}
+                    onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Buscar producto, SKU o disciplina..."
                     className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-8 pr-8 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-emerald-500"
                   />
                   {searchQuery && (
                     <button
+                      type="button"
+                      aria-label="Limpiar búsqueda de tienda"
                       onClick={() => setSearchQuery('')}
                       className="absolute right-2.5 top-2 text-xs text-slate-400 hover:text-slate-800 dark:hover:text-white"
                     >
@@ -243,7 +255,9 @@ export function StoreAppPage({
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
                       Último Inventario Realizado
                     </span>
-                    <span className="font-mono text-slate-500 dark:text-slate-400">23 Nov, 09:42 hrs</span>
+                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                      {branchItems.find((i) => i.fecha_conteo)?.fecha_conteo || 'Turno actual'}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] pt-1 border-t border-emerald-200/70 dark:border-slate-800">
                     <span className="text-slate-600 dark:text-slate-300 truncate">
@@ -258,42 +272,54 @@ export function StoreAppPage({
                   </div>
                 </div>
 
-                {/* 3 Tarjetas KPI Clickeables */}
-                <div className="grid grid-cols-3 gap-2">
+                {/* 4 Tarjetas KPI Clickeables (Quiebre, Preventivo, Óptimo y Sobrestock - RF-05) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     onClick={() => setFilterKPI(filterKPI === 'CRITICO' ? 'ALL' : 'CRITICO')}
-                    className={`rounded-xl p-2.5 text-left border transition-all ${
+                    className={`rounded-xl p-2 text-left border transition-all ${
                       filterKPI === 'CRITICO'
                         ? 'bg-red-50 border-red-500 ring-1 ring-red-500 dark:bg-red-500/15'
                         : 'bg-white border-slate-200 hover:border-red-300 dark:bg-slate-900 dark:border-slate-800 dark:hover:border-red-500/40'
                     }`}
                   >
-                    <div className="text-lg font-bold font-mono text-red-600 dark:text-red-400">{counts.criticos}</div>
+                    <div className="text-base font-bold font-mono text-red-600 dark:text-red-400">{counts.criticos}</div>
                     <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium">Críticos</div>
                   </button>
 
                   <button
                     onClick={() => setFilterKPI(filterKPI === 'PREVENTIVO' ? 'ALL' : 'PREVENTIVO')}
-                    className={`rounded-xl p-2.5 text-left border transition-all ${
+                    className={`rounded-xl p-2 text-left border transition-all ${
                       filterKPI === 'PREVENTIVO'
                         ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-500 dark:bg-amber-500/15'
                         : 'bg-white border-slate-200 hover:border-amber-300 dark:bg-slate-900 dark:border-slate-800 dark:hover:border-amber-500/40'
                     }`}
                   >
-                    <div className="text-lg font-bold font-mono text-amber-600 dark:text-amber-400">{counts.preventivos}</div>
+                    <div className="text-base font-bold font-mono text-amber-600 dark:text-amber-400">{counts.preventivos}</div>
                     <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium">Preventivos</div>
                   </button>
 
                   <button
                     onClick={() => setFilterKPI(filterKPI === 'OPTIMO' ? 'ALL' : 'OPTIMO')}
-                    className={`rounded-xl p-2.5 text-left border transition-all ${
+                    className={`rounded-xl p-2 text-left border transition-all ${
                       filterKPI === 'OPTIMO'
                         ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500 dark:bg-emerald-500/15'
                         : 'bg-white border-slate-200 hover:border-emerald-300 dark:bg-slate-900 dark:border-slate-800 dark:hover:border-emerald-500/40'
                     }`}
                   >
-                    <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">{counts.optimos}</div>
+                    <div className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">{counts.optimos}</div>
                     <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium">Óptimos</div>
+                  </button>
+
+                  <button
+                    onClick={() => setFilterKPI(filterKPI === 'SOBRESTOCK' ? 'ALL' : 'SOBRESTOCK')}
+                    className={`rounded-xl p-2 text-left border transition-all ${
+                      filterKPI === 'SOBRESTOCK'
+                        ? 'bg-sky-50 border-sky-500 ring-1 ring-sky-500 dark:bg-sky-500/15'
+                        : 'bg-white border-slate-200 hover:border-sky-300 dark:bg-slate-900 dark:border-slate-800 dark:hover:border-sky-500/40'
+                    }`}
+                  >
+                    <div className="text-base font-bold font-mono text-sky-600 dark:text-sky-400">{counts.sobrestock}</div>
+                    <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium">Sobrestock</div>
                   </button>
                 </div>
 
@@ -343,8 +369,15 @@ export function StoreAppPage({
                     filteredItems.map((item) => {
                       const isCrit = item.stock_actual === 0 || item.stock_actual <= item.stock_minimo * 0.5
                       const isPrev = !isCrit && item.stock_actual <= item.stock_minimo
-                      const badgeTone = isCrit ? 'critical' : isPrev ? 'warning' : 'success'
-                      const badgeLabel = isCrit ? 'Crítico' : isPrev ? 'Preventivo' : 'Óptimo'
+                      const isOver = item.stock_minimo > 0 && item.stock_actual > item.stock_minimo * 2.5
+                      const badgeClass = isCrit
+                        ? 'status-badge critical'
+                        : isPrev
+                        ? 'status-badge warning'
+                        : isOver
+                        ? 'status-badge bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                        : 'status-badge success'
+                      const badgeLabel = isCrit ? 'Crítico' : isPrev ? 'Preventivo' : isOver ? 'Sobrestock' : 'Óptimo'
 
                       return (
                         <div
@@ -360,12 +393,12 @@ export function StoreAppPage({
                                 {item.sku_id} · {item.disciplina}
                               </p>
                             </div>
-                            <span className={`status-badge ${badgeTone} shrink-0`}>{badgeLabel}</span>
+                            <span className={`${badgeClass} shrink-0`}>{badgeLabel}</span>
                           </div>
 
                           <div className="flex items-center justify-between text-xs bg-slate-50 dark:bg-slate-950/70 rounded-lg px-2.5 py-1.5 border border-slate-200/80 dark:border-slate-800/70">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                              {item.conteo_confirmado ? '✓ Conteo confirmado' : '⏳ Pendiente conteo'}
+                              {item.conteo_confirmado ? 'Conteo confirmado' : 'Pendiente conteo'}
                             </span>
                             <span className="font-mono font-bold text-slate-900 dark:text-slate-200">
                               {item.stock_actual} u.{' '}
@@ -378,34 +411,34 @@ export function StoreAppPage({
                             <span className="font-mono shrink-0 ml-2">{item.fecha_conteo || 'Turno actual'}</span>
                           </div>
 
-                          {item.conteo_confirmado ? (
-                            <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {item.conteo_confirmado ? (
                               <div className="flex-1 text-center py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                                ✓ Verificado en rack
+                                Verificado
                               </div>
-                              <button
-                                onClick={() => setModalItem(item)}
-                                className="secondary-button min-h-[30px] px-2.5 text-[10px]"
-                              >
-                                Reajustar
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-2">
+                            ) : (
                               <button
                                 onClick={() => handleQuickConfirm(item)}
-                                className="primary-button h-[32px] text-[11px]"
+                                className="flex-1 primary-button h-[30px] text-[10px] px-2"
                               >
-                                ✓ Confirmar Stock
+                                Confirmar Stock
                               </button>
-                              <button
-                                onClick={() => setModalItem(item)}
-                                className="secondary-button min-h-[32px] text-[11px]"
-                              >
-                                Ajustar Conteo
-                              </button>
-                            </div>
-                          )}
+                            )}
+                            <button
+                              onClick={() => onRecordStoreSale(item.sku_id, 1)}
+                              disabled={item.stock_actual <= 0}
+                              title="Registrar venta de 1 unidad y descontar stock"
+                              className="secondary-button min-h-[30px] px-2.5 text-[10px] text-sky-700 border-sky-200 hover:bg-sky-50 dark:text-sky-300 dark:border-sky-500/30 dark:hover:bg-sky-500/10 disabled:opacity-40"
+                            >
+                              Venta (−1)
+                            </button>
+                            <button
+                              onClick={() => setModalItem(item)}
+                              className="secondary-button min-h-[30px] px-2.5 text-[10px]"
+                            >
+                              {item.conteo_confirmado ? 'Reajustar' : 'Ajustar'}
+                            </button>
+                          </div>
                         </div>
                       )
                     })
@@ -467,9 +500,10 @@ export function StoreAppPage({
               <div className="flex gap-2">
                 <input
                   type="text"
+                  aria-label="Código de barras o SKU a escanear"
                   value={scannedSku}
-                  onChange={(e: any) => setScannedSku(e.target.value)}
-                  onKeyDown={(e: any) => {
+                  onChange={(e) => setScannedSku(e.target.value)}
+                  onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSimulateScan()
                   }}
                   placeholder="Ej: RUN-001, FB-001, FT-026"

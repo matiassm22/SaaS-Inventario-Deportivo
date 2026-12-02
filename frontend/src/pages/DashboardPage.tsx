@@ -38,22 +38,58 @@ function KpiCard({ item, onClick }: { item: KpiItem; onClick?: () => void }) {
   )
 }
 
-function ForecastChart({ weeks = 4 }: { weeks?: number }) {
-  const pointCount = Math.max(4, Math.min(8, weeks))
-  const labels = Array.from({ length: pointCount }, (_, idx) => `S${idx + 1}`)
+function ForecastChart({
+  weeks = 4,
+  products = [],
+}: {
+  weeks?: number
+  products?: CatalogProduct[]
+}) {
+  const pointCount = Math.max(2, Math.min(8, weeks))
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+
+  const seasonalByDisc: Record<string, number> = {
+    RUNNING: 1.35,
+    FUTBOL: 1.185,
+    FITNESS: 1.12,
+  }
 
   const projectionPoints = useMemo(() => {
     const startX = 48
     const endX = 590
     const stepX = pointCount > 1 ? (endX - startX) / (pointCount - 1) : 0
-    return labels.map((label, i) => {
-      const x = Math.round(startX + i * stepX)
-      const ratio = i / Math.max(1, pointCount - 1)
-      const projY = Math.round(178 - ratio * 116 - Math.sin(ratio * Math.PI) * 14)
-      const histY = Math.round(186 - ratio * 48)
-      return { label, x, projY, histY }
+    const baseWeekly =
+      products.length > 0
+        ? products.reduce((sum, p) => sum + (p.ventas_semanales_base || 10), 0)
+        : 240
+    const weightedFactor =
+      products.length > 0
+        ? products.reduce(
+            (sum, p) => sum + (p.ventas_semanales_base || 10) * (seasonalByDisc[p.disciplina] || 1.15),
+            0
+          ) / Math.max(1, baseWeekly)
+        : 1.24
+
+    const raw = Array.from({ length: pointCount }, (_, i) => {
+      const progress = Math.min(1, (i + 1) / Math.max(2, Math.min(4, pointCount)))
+      const factor = 1 + (weightedFactor - 1) * progress
+      const histUnits = Math.round(baseWeekly * (0.96 + (i % 2) * 0.04))
+      const projUnits = Math.round(baseWeekly * factor)
+      return { label: `S${i + 1}`, histUnits, projUnits, factor }
     })
-  }, [pointCount, labels])
+
+    const maxUnits = Math.max(20, ...raw.map((r) => Math.max(r.projUnits, r.histUnits))) * 1.15
+    const minUnits = Math.min(...raw.map((r) => Math.min(r.projUnits, r.histUnits))) * 0.75
+    const span = Math.max(10, maxUnits - minUnits)
+    const toY = (val: number) => Math.round(196 - ((val - minUnits) / span) * 148)
+
+    return raw.map((r, i) => ({
+      ...r,
+      x: Math.round(startX + i * stepX),
+      projY: toY(r.projUnits),
+      histY: toY(r.histUnits),
+    }))
+  }, [pointCount, products])
 
   const projPath = projectionPoints
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.projY}`)
@@ -61,13 +97,16 @@ function ForecastChart({ weeks = 4 }: { weeks?: number }) {
   const histPath = projectionPoints
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.histY}`)
     .join(' ')
+  const activePoint = hoveredIdx !== null ? projectionPoints[hoveredIdx] : projectionPoints[projectionPoints.length - 1]
 
   return (
     <div className="panel p-4 sm:p-5 lg:p-6 flex flex-col justify-between h-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="section-title">Proyección de demanda · Running y Fútbol</h2>
-          <p className="section-subtitle mt-0.5">Ventana de {weeks} semanas vs. capacidad de reposición</p>
+          <h2 className="section-title">Proyección de demanda · Fútbol, Running y Fitness</h2>
+          <p className="section-subtitle mt-0.5">
+            Ventana de {pointCount} semanas sobre {products.length} SKUs activos
+          </p>
         </div>
         <div className="flex items-center gap-4 text-xs">
           <span className="flex items-center gap-2 text-slate-800 dark:text-slate-200">
@@ -76,28 +115,46 @@ function ForecastChart({ weeks = 4 }: { weeks?: number }) {
           </span>
           <span className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
             <span className="bg-slate-400 dark:bg-slate-500 w-2 h-2 rounded-full inline-block" />
-            Histórico
+            Base histórica
           </span>
         </div>
       </div>
 
       <div className="mt-6 relative overflow-x-auto">
+        {activePoint && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              Semana {activePoint.label}
+            </span>
+            <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+              Proyectada: {activePoint.projUnits.toLocaleString('es-CL')} u.
+            </span>
+            <span className="font-mono text-slate-500 dark:text-slate-400">
+              Base: {activePoint.histUnits.toLocaleString('es-CL')} u. (×{activePoint.factor.toFixed(2)})
+            </span>
+          </div>
+        )}
         <svg viewBox="0 0 640 220" className="w-full min-w-[320px] h-48 sm:h-56">
           {[40, 80, 120, 160, 200].map((y) => (
             <line key={y} x1="30" y1={y} x2="620" y2={y} stroke="var(--chart-grid)" strokeDasharray="3 3" />
           ))}
           <path d={histPath} fill="none" stroke="var(--chart-axis)" strokeWidth="2" strokeDasharray="4 4" />
           <path d={projPath} fill="none" stroke="var(--chart-proj)" strokeWidth="3" />
-          {projectionPoints.map((p) => (
-            <g key={p.label}>
-              <circle cx={p.x} cy={p.projY} r="4.5" fill="var(--chart-proj)" stroke="var(--chart-point-stroke)" strokeWidth="1.5" />
+          {projectionPoints.map((p, idx) => (
+            <g
+              key={p.label}
+              className="cursor-pointer"
+              onMouseEnter={() => setHoveredIdx(idx)}
+              onMouseLeave={() => setHoveredIdx(null)}
+            >
+              <circle cx={p.x} cy={p.projY} r={hoveredIdx === idx ? '6' : '4.5'} fill="var(--chart-proj)" stroke="var(--chart-point-stroke)" strokeWidth="1.5" />
               <circle cx={p.x} cy={p.histY} r="3" fill="var(--chart-axis)" />
             </g>
           ))}
         </svg>
         <div className="flex justify-between text-[11px] text-slate-500 px-4 mt-2 font-mono">
           {projectionPoints.map((l) => (
-            <span key={l.label}>Semana {l.label}</span>
+            <span key={l.label}>Sem {l.label}</span>
           ))}
         </div>
       </div>
@@ -173,7 +230,7 @@ export function DashboardPage({
   const currentKpis: KpiItem[] = useMemo(() => {
     const branchLabel =
       selectedBranch === 'TODAS'
-        ? 'Red completa (30 SKUs)'
+        ? `Red completa (${branchProducts.length} SKUs)`
         : BRANCHES.find((b) => b.id === selectedBranch)?.nombre || selectedBranch
 
     const critVal =
@@ -248,8 +305,9 @@ export function DashboardPage({
 
           <div className="relative">
             <select
+              aria-label="Filtrar dashboard por sucursal"
               value={selectedBranch}
-              onChange={(e: any) => setSelectedBranch(e.target.value)}
+              onChange={(e) => setSelectedBranch(e.target.value)}
               className="select-pill appearance-none pr-8 cursor-pointer outline-none"
             >
               <option value="TODAS">Todas las sucursales (3)</option>
@@ -266,8 +324,9 @@ export function DashboardPage({
 
           <div className="relative">
             <select
+              aria-label="Seleccionar horizonte de proyección"
               value={horizonte}
-              onChange={(e: any) => setHorizonte(Number(e.target.value))}
+              onChange={(e) => setHorizonte(Number(e.target.value))}
               className="select-pill appearance-none pr-8 cursor-pointer outline-none"
             >
               <option value={2}>Próximas 2 semanas</option>
@@ -291,7 +350,7 @@ export function DashboardPage({
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 mt-4">
         <div className="xl:col-span-7 2xl:col-span-8">
-          <ForecastChart weeks={horizonte} />
+          <ForecastChart weeks={horizonte} products={branchProducts} />
         </div>
 
         <div className="xl:col-span-5 2xl:col-span-4">

@@ -1,8 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import { api, type AuthUser } from '../services/api'
 import type { CatalogProduct, TeamMember } from '../types/inventory'
 import { BRANCHES } from '../data/seedCatalog'
 import { Icon, Logo } from './Icons'
+
+const ENABLE_DEMO_ACCESS = import.meta.env.VITE_ENABLE_DEMO_ACCESS !== 'false'
+
+function useEscapeKey(active: boolean, onClose: () => void) {
+  useEffect(() => {
+    if (!active) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [active, onClose])
+}
 
 export function LoginModal({
   isOpen,
@@ -13,10 +28,12 @@ export function LoginModal({
   onClose: () => void
   onLoginSuccess: (user: AuthUser) => void
 }) {
-  const [email, setEmail] = useState('gerente@marathonsports.cl')
-  const [password, setPassword] = useState('Password123!')
+  const [email, setEmail] = useState(ENABLE_DEMO_ACCESS ? 'gerente@marathonsports.cl' : '')
+  const [password, setPassword] = useState(ENABLE_DEMO_ACCESS ? 'Password123!' : '')
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+
+  useEscapeKey(isOpen, onClose)
 
   if (!isOpen) return null
 
@@ -37,21 +54,21 @@ export function LoginModal({
 
   const quickUsers = [
     {
-      label: 'Gerente Operaciones',
+      label: 'Gerente de Operaciones',
       name: 'Matías Muñoz',
       email: 'gerente@marathonsports.cl',
       tenant: 'Marathon Sports',
     },
     {
-      label: 'Jefe de Tienda',
-      name: 'Encargado Costanera',
+      label: 'Encargado de Tienda',
+      name: 'Costanera Center',
       email: 'tienda@marathonsports.cl',
-      tenant: 'Costanera Center',
+      tenant: 'Marathon Sports',
     },
     {
-      label: 'Auditor Financiero',
-      name: 'Auditor Externo',
-      email: 'auditor@marathonsports.cl',
+      label: 'Administrador TI / Datos',
+      name: 'Ingesta & ERP',
+      email: 'admin@marathonsports.cl',
       tenant: 'Marathon Sports',
     },
     {
@@ -63,17 +80,26 @@ export function LoginModal({
   ]
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="login-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm overflow-y-auto"
+    >
       <div className="panel max-w-md w-full max-h-[92vh] flex flex-col border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl my-auto">
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5">
             <Logo compact />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Autenticación Empresarial</h2>
+              <h2 id="login-modal-title" className="text-sm font-semibold text-slate-900 dark:text-white">
+                Autenticación Empresarial
+              </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">Control Multi-Inquilino y Roles RBAC</p>
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Cerrar diálogo de autenticación"
             onClick={onClose}
             className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
@@ -83,63 +109,74 @@ export function LoginModal({
 
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300 leading-relaxed flex items-start gap-2">
+            <div role="alert" className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300 leading-relaxed flex items-start gap-2">
               <Icon name="alert" size={16} className="text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          <div>
-            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Acceso rápido por perfil y tenant:</p>
-            <div className="grid gap-2">
-              {quickUsers.map((u) => (
-                <button
-                  key={u.email}
-                  disabled={loading}
-                  onClick={() => handleLogin(u.email, 'Password123!')}
-                  className="text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-emerald-500/60 transition-all flex items-center justify-between group cursor-pointer"
-                >
-                  <div className="min-w-0 pr-2">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors truncate">
-                      {u.label} · <span className="text-slate-500 dark:text-slate-400 font-normal">{u.name}</span>
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">{u.email}</p>
-                  </div>
-                  <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-50 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shrink-0 border border-emerald-200 dark:border-emerald-500/20">
-                    {u.tenant}
-                  </span>
-                </button>
-              ))}
+          {ENABLE_DEMO_ACCESS && (
+            <div>
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Acceso rápido por perfil y tenant:</p>
+              <div className="grid gap-2">
+                {quickUsers.map((u) => (
+                  <button
+                    key={u.email}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleLogin(u.email, 'Password123!')}
+                    className="text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-emerald-500/60 transition-all flex items-center justify-between group cursor-pointer"
+                  >
+                    <div className="min-w-0 pr-2">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors truncate">
+                        {u.label} · <span className="text-slate-500 dark:text-slate-400 font-normal">{u.name}</span>
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">{u.email}</p>
+                    </div>
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-50 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shrink-0 border border-emerald-200 dark:border-emerald-500/20">
+                      {u.tenant}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">O ingrese credenciales corporativas:</p>
+          <div className={ENABLE_DEMO_ACCESS ? 'pt-3 border-t border-slate-200 dark:border-slate-800' : ''}>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+              {ENABLE_DEMO_ACCESS ? 'O ingrese credenciales corporativas:' : 'Ingrese credenciales corporativas:'}
+            </p>
             <form
-              onSubmit={(e: any) => {
+              onSubmit={(e: FormEvent<HTMLFormElement>) => {
                 e.preventDefault()
                 handleLogin()
               }}
               className="space-y-3"
             >
               <div>
-                <label className="text-[11px] text-slate-600 dark:text-slate-400 block mb-1">Correo electrónico</label>
+                <label htmlFor="login-email" className="text-[11px] text-slate-600 dark:text-slate-400 block mb-1">
+                  Correo electrónico
+                </label>
                 <input
+                  id="login-email"
                   type="email"
                   required
                   value={email}
-                  onChange={(e: any) => setEmail(e.target.value)}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
                   placeholder="usuario@cadena.cl"
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:outline-none focus:border-emerald-500"
                 />
               </div>
               <div>
-                <label className="text-[11px] text-slate-600 dark:text-slate-400 block mb-1">Contraseña</label>
+                <label htmlFor="login-password" className="text-[11px] text-slate-600 dark:text-slate-400 block mb-1">
+                  Contraseña
+                </label>
                 <input
+                  id="login-password"
                   type="password"
                   required
                   value={password}
-                  onChange={(e: any) => setPassword(e.target.value)}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -160,9 +197,15 @@ export function LoginModal({
 }
 
 export function InsightModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+  useEscapeKey(isOpen, onClose)
   if (!isOpen) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="insight-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm"
+    >
       <div className="panel max-w-lg w-full p-6 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl">
         <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -170,11 +213,18 @@ export function InsightModal({ isOpen, onClose }: { isOpen: boolean; onClose: ()
               <Icon name="spark" size={18} />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Análisis Predictivo de Demanda</h2>
+              <h2 id="insight-modal-title" className="text-sm font-semibold text-slate-900 dark:text-white">
+                Análisis Predictivo de Demanda
+              </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">Algoritmo Suavizamiento Exponencial Estacional</p>
             </div>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1">
+          <button
+            type="button"
+            aria-label="Cerrar diálogo de análisis predictivo"
+            onClick={onClose}
+            className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1"
+          >
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -227,6 +277,7 @@ export function SearchModal({
   onSelectProduct: (skuId: string) => void
 }) {
   const [query, setQuery] = useState('')
+  useEscapeKey(isOpen, onClose)
   if (!isOpen) return null
 
   const filtered = products
@@ -240,19 +291,30 @@ export function SearchModal({
     .slice(0, 12)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-16 sm:pt-24 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Buscador global de SKUs"
+      className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-16 sm:pt-24 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm"
+    >
       <div className="panel max-w-xl w-full p-5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl">
         <div className="flex items-center gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
           <Icon name="search" size={18} className="text-slate-400" />
           <input
             autoFocus
             type="text"
+            aria-label="Buscar producto por SKU, nombre, tipo o disciplina"
             value={query}
-            onChange={(e: any) => setQuery(e.target.value)}
-            placeholder="Buscar en los 30 SKUs por código, nombre, tipo o disciplina..."
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+            placeholder={`Buscar en los ${products.length} SKUs por código, nombre, tipo o disciplina...`}
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none"
           />
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1">
+          <button
+            type="button"
+            aria-label="Cerrar buscador global"
+            onClick={onClose}
+            className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1"
+          >
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -261,8 +323,15 @@ export function SearchModal({
             <p className="p-4 text-center text-xs text-slate-500">No se encontraron productos para "{query}"</p>
           ) : (
             filtered.map((item) => {
+              const isOverstock = item.stock_minimo > 0 && item.stock_actual > item.stock_minimo * 2.5
               const status =
-                item.stock_actual === 0 ? 'Crítico' : item.stock_actual <= item.stock_minimo ? 'Preventivo' : 'Óptimo'
+                item.stock_actual === 0
+                  ? 'Crítico'
+                  : item.stock_actual <= item.stock_minimo
+                  ? 'Preventivo'
+                  : isOverstock
+                  ? 'Sobrestock'
+                  : 'Óptimo'
               const branch = BRANCHES.find((b) => b.id === item.sucursal_id)?.nombre || item.sucursal_id
               return (
                 <button
@@ -291,6 +360,8 @@ export function SearchModal({
                         ? 'bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-400'
                         : status === 'Preventivo'
                         ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400'
+                        : status === 'Sobrestock'
+                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
                         : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
                     }`}
                   >
@@ -317,18 +388,31 @@ export function GherkinDemoModal({
   onClose: () => void
   onGoToOrders: () => void
 }) {
+  useEscapeKey(isOpen, onClose)
   if (!isOpen) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="gherkin-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm"
+    >
       <div className="panel max-w-lg w-full p-6 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl space-y-4">
         <div className="flex justify-between items-start border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
             <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400 uppercase bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 px-2 py-0.5 rounded">
               Flujo Verificable · Criterio RNF-02
             </span>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white mt-1.5">Criterio de Aceptación (Gherkin)</h3>
+            <h3 id="gherkin-modal-title" className="text-base font-semibold text-slate-900 dark:text-white mt-1.5">
+              Criterio de Aceptación (Gherkin)
+            </h3>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1">
+          <button
+            type="button"
+            aria-label="Cerrar diálogo de criterio Gherkin"
+            onClick={onClose}
+            className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1"
+          >
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -413,19 +497,32 @@ export function TeamModal({
   onClose: () => void
   teamMembers: TeamMember[]
 }) {
+  useEscapeKey(isOpen, onClose)
   if (!isOpen) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="team-modal-title"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm"
+    >
       <div className="panel rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl max-h-[85vh] flex flex-col gap-4">
         <div className="flex justify-between items-start shrink-0">
           <div>
             <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400 uppercase bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 px-2 py-0.5 rounded">
               Auditoría de Personal
             </span>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white mt-1.5">Equipo & Últimas Gestiones</h3>
+            <h3 id="team-modal-title" className="text-base font-semibold text-slate-900 dark:text-white mt-1.5">
+              Equipo & Últimas Gestiones
+            </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">Personal activo y trazabilidad de turno</p>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1">
+          <button
+            type="button"
+            aria-label="Cerrar diálogo de auditoría de personal"
+            onClick={onClose}
+            className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1"
+          >
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -496,19 +593,33 @@ export function AdjustCountModal({
     }
   }, [item])
 
+  useEscapeKey(Boolean(item), onClose)
+
   if (!item) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="adjust-count-modal-title"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 dark:bg-black/80 backdrop-blur-sm"
+    >
       <div className="panel rounded-t-3xl sm:rounded-2xl max-w-sm w-full p-6 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl space-y-4">
         <div className="flex justify-between items-start gap-3">
           <div>
             <span className="text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 uppercase bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 px-2 py-0.5 rounded">
               {item.sku_id}
             </span>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white mt-1.5">{item.nombre}</h3>
+            <h3 id="adjust-count-modal-title" className="text-sm font-semibold text-slate-900 dark:text-white mt-1.5">
+              {item.nombre}
+            </h3>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1">
+          <button
+            type="button"
+            aria-label="Cerrar diálogo de conteo físico"
+            onClick={onClose}
+            className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1"
+          >
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -532,22 +643,29 @@ export function AdjustCountModal({
         </div>
 
         <div className="space-y-2">
-          <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block">Conteo físico verificado en góndola:</label>
+          <label htmlFor="adjust-count-input" className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+            Conteo físico verificado en góndola:
+          </label>
           <div className="flex items-center gap-3">
             <button
+              type="button"
+              aria-label="Disminuir conteo en 1 unidad"
               onClick={() => setCount((c) => Math.max(0, c - 1))}
               className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 font-bold text-lg text-slate-900 dark:text-white flex items-center justify-center"
             >
               −
             </button>
             <input
+              id="adjust-count-input"
               type="number"
               min={0}
               value={count}
-              onChange={(e: any) => setCount(Math.max(0, Number(e.target.value) || 0))}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => setCount(Math.max(0, Number(e.target.value) || 0))}
               className="flex-1 text-center font-mono font-bold text-2xl text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 outline-none focus:border-emerald-500"
             />
             <button
+              type="button"
+              aria-label="Aumentar conteo en 1 unidad"
               onClick={() => setCount((c) => c + 1)}
               className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 font-bold text-lg text-slate-900 dark:text-white flex items-center justify-center"
             >
