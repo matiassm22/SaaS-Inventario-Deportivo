@@ -154,7 +154,22 @@ jobs:
 
       - name: Ejecutar análisis estático estricto
         working-directory: mobile
-        run: flutter analyze --no-fatal-infos
+        shell: bash
+        run: |
+          set +e
+          flutter analyze --no-fatal-infos 2>&1 | tee analyze.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            grep -Ei "^\s*(error|warning)\s*[-•]" analyze.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            if ! grep -Eiq "^\s*(error|warning)\s*[-•]" analyze.log; then
+              tail -n 20 analyze.log | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+            fi
+            exit "$EXIT_CODE"
+          fi
 
       - name: Ejecutar pruebas unitarias Flutter
         working-directory: mobile
