@@ -97,6 +97,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
     );
     if (loggedIn == true && mounted) {
       await _apiService.fetchProfile();
+      if (!mounted) return;
       await _loadInventory();
     }
   }

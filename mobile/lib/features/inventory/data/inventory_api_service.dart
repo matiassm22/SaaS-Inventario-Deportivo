@@ -140,11 +140,22 @@ class InventoryApiService {
     }
   }
 
+  String _extractErrorMessage(Map<String, dynamic>? data, String fallback) {
+    final Object? detail = data?['detail'] ?? data?['error'];
+    if (detail is String && detail.isNotEmpty) {
+      return detail;
+    }
+    if (detail != null) {
+      return detail.toString();
+    }
+    return fallback;
+  }
+
   void _applyUserMap(Map<String, dynamic> user) {
-    final name = user['nombre'];
-    final role = user['rol'];
-    final chain = user['cadena_nombre'];
-    final branch = user['sucursal_id'];
+    final Object? name = user['nombre'];
+    final Object? role = user['rol'];
+    final Object? chain = user['cadena_nombre'];
+    final Object? branch = user['sucursal_id'];
 
     if (name is String && name.isNotEmpty) _userName = name;
     if (role is String && role.isNotEmpty) _userRole = role;
@@ -182,10 +193,10 @@ class InventoryApiService {
         );
       }
 
-      final token = data['token'];
+      final Object? token = data['token'];
       if (response.statusCode == 200 && data['success'] == true && token is String) {
         _authToken = token;
-        final userObj = data['user'];
+        final Object? userObj = data['user'];
         if (userObj is Map<String, dynamic>) {
           _applyUserMap(userObj);
         }
@@ -198,10 +209,9 @@ class InventoryApiService {
         );
       }
 
-      final detail = data['detail'] ?? data['error'] ?? 'Credenciales inválidas.';
       return AuthSessionResult(
         success: false,
-        error: detail.toString(),
+        error: _extractErrorMessage(data, 'Credenciales inválidas.'),
       );
     } catch (_) {
       return const AuthSessionResult(
@@ -224,7 +234,7 @@ class InventoryApiService {
         return false;
       }
       final data = _decodeJsonMap(response.body);
-      final userObj = data?['user'];
+      final Object? userObj = data?['user'];
       if (response.statusCode == 200 && userObj is Map<String, dynamic>) {
         _applyUserMap(userObj);
         return true;
@@ -260,17 +270,15 @@ class InventoryApiService {
 
       if (response.statusCode != 200) {
         final data = _decodeJsonMap(response.body);
-        final msg = (data?['detail'] ?? data?['error'] ?? 'Error del servidor (HTTP ${response.statusCode}).')
-            .toString();
         return StoreFetchResult(
           status: InventoryFetchStatus.serverError,
           items: const <StoreItem>[],
-          error: msg,
+          error: _extractErrorMessage(data, 'Error del servidor (HTTP ${response.statusCode}).'),
         );
       }
 
       final data = _decodeJsonMap(response.body);
-      final rawItems = data?['data'];
+      final Object? rawItems = data?['data'];
       if (data == null || data['success'] != true || rawItems is! List<dynamic>) {
         return const StoreFetchResult(
           status: InventoryFetchStatus.invalidPayload,
@@ -280,7 +288,7 @@ class InventoryApiService {
       }
 
       final parsedItems = <StoreItem>[];
-      for (final raw in rawItems) {
+      for (final Object? raw in rawItems) {
         if (raw is Map<String, dynamic>) {
           parsedItems.add(StoreItem.fromJson(raw));
         }
@@ -323,10 +331,13 @@ class InventoryApiService {
 
       final data = _decodeJsonMap(response.body);
       if (response.statusCode == 200) {
-        final itemData = data?['data'];
+        final Object? itemData = data?['data'];
         int? newStock;
-        if (itemData is Map<String, dynamic> && itemData['stock_actual'] is num) {
-          newStock = (itemData['stock_actual'] as num).toInt();
+        if (itemData is Map<String, dynamic>) {
+          final Object? rawStock = itemData['stock_actual'];
+          if (rawStock is num) {
+            newStock = rawStock.toInt();
+          }
         }
         return StoreActionResult(success: true, updatedStock: newStock);
       }
@@ -339,21 +350,18 @@ class InventoryApiService {
         );
       }
       if (response.statusCode == 403) {
-        final msg = (data?['detail'] ??
-                data?['error'] ??
-                'Permisos insuficientes para registrar ventas en esta sucursal.')
-            .toString();
         return StoreActionResult(
           success: false,
           requiresAuth: true,
-          message: msg,
+          message: _extractErrorMessage(
+            data,
+            'Permisos insuficientes para registrar ventas en esta sucursal.',
+          ),
         );
       }
-      final errMsg = (data?['detail'] ?? data?['error'] ?? 'No se pudo registrar la venta (HTTP ${response.statusCode}).')
-          .toString();
       return StoreActionResult(
         success: false,
-        message: errMsg,
+        message: _extractErrorMessage(data, 'No se pudo registrar la venta (HTTP ${response.statusCode}).'),
       );
     } catch (_) {
       return const StoreActionResult(
@@ -399,22 +407,18 @@ class InventoryApiService {
         );
       }
       if (response.statusCode == 403) {
-        final msg = (data?['detail'] ??
-                data?['error'] ??
-                'Permisos insuficientes para ajustar stock en esta sucursal.')
-            .toString();
         return StoreActionResult(
           success: false,
           requiresAuth: true,
-          message: msg,
+          message: _extractErrorMessage(
+            data,
+            'Permisos insuficientes para ajustar stock en esta sucursal.',
+          ),
         );
       }
-      final errMsg =
-          (data?['detail'] ?? data?['error'] ?? 'Error al confirmar conteo (HTTP ${response.statusCode}).')
-              .toString();
       return StoreActionResult(
         success: false,
-        message: errMsg,
+        message: _extractErrorMessage(data, 'Error al confirmar conteo (HTTP ${response.statusCode}).'),
       );
     } catch (_) {
       return const StoreActionResult(

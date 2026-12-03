@@ -145,7 +145,8 @@ void main() {
       Map<String, dynamic>? lastAdjustBody;
 
       final mockClient = MockClient((http.Request request) async {
-        final decoded = json.decode(request.body) as Map<String, dynamic>;
+        final Object? rawBody = json.decode(request.body);
+        final Map<String, dynamic> decoded = rawBody as Map<String, dynamic>;
         if (request.method == 'POST' && request.url.path.endsWith('/tienda/venta')) {
           lastSaleBody = decoded;
           return http.Response(
