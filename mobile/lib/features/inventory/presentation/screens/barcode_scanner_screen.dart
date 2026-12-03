@@ -131,20 +131,20 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
 }
 
 class _ScannerOverlayShape extends ShapeBorder {
+  static const Color _overlayColor = Color(0x88000000);
+
   final Color borderColor;
   final double borderWidth;
-  final Color overlayColor;
   final double borderRadius;
   final double borderLength;
   final double cutOutSize;
 
   const _ScannerOverlayShape({
-    this.borderColor = Colors.white,
-    this.borderWidth = 3.0,
-    this.overlayColor = const Color(0x88000000),
-    this.borderRadius = 0,
-    this.borderLength = 40,
-    this.cutOutSize = 250,
+    required this.borderColor,
+    required this.borderWidth,
+    required this.borderRadius,
+    required this.borderLength,
+    required this.cutOutSize,
   });
 
   @override
@@ -172,7 +172,7 @@ class _ScannerOverlayShape extends ShapeBorder {
 
   @override
   void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
-    final Paint overlayPaint = Paint()..color = overlayColor;
+    final Paint overlayPaint = Paint()..color = _overlayColor;
     canvas.drawPath(getOuterPath(rect), overlayPaint);
 
     final Paint borderPaint = Paint()
