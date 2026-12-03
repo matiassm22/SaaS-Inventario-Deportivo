@@ -17,8 +17,8 @@ services:
       - ./supabase/migrations/20261122000002_rls_and_security.sql:/docker-entrypoint-initdb.d/02_rls_and_security.sql:ro
       - ./supabase/migrations/20261122000003_seed_data.sql:/docker-entrypoint-initdb.d/03_seed_data.sql:ro
       - ./supabase/migrations/20261202000004_harden_rls_and_employee_audit.sql:/docker-entrypoint-initdb.d/04_harden_rls_and_employee_audit.sql:ro
-      - ./supabase/migrations/20261202000005_supabase_advisors_hardening.sql:/docker-entrypoint-initdb.d/05_supabase_advisors_hardening.sql:ro
-      - ./supabase/migrations/20261202000006_fuente_unica_y_endurecimiento.sql:/docker-entrypoint-initdb.d/06_fuente_unica_y_endurecimiento.sql:ro
+      - ./supabase/migrations/20261202220059_harden_functions_partitions_indexes.sql:/docker-entrypoint-initdb.d/05_supabase_advisors_hardening.sql:ro
+      - ./supabase/migrations/20261203000430_fuente_unica_y_endurecimiento.sql:/docker-entrypoint-initdb.d/06_fuente_unica_y_endurecimiento.sql:ro
 
   # 2. Backend API REST (Node.js 22 LTS + TypeScript)
   backend:

@@ -86,7 +86,7 @@ flowchart TD
 
 ## 3. Modelo de Datos Relacional (3FN)
 
-Tablas implementadas en `supabase/migrations/20261122000001_create_schema.sql` a `20261202000006_fuente_unica_y_endurecimiento.sql`:
+Tablas implementadas en `supabase/migrations/20261122000001_create_schema.sql` a `20261203000430_fuente_unica_y_endurecimiento.sql`:
 
 | Tabla | Clave Primaria / Única | Propósito |
 | :--- | :--- | :--- |

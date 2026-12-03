@@ -111,7 +111,7 @@ El desarrollo se rigió por las 8 reglas maestras de [PROJECT_RULES.md](../PROJE
 
 ## 5. Diseño Relacional 3FN Implementado
 
-Esquema definido en `supabase/migrations/20261122000001_create_schema.sql` hasta `20261202000006_fuente_unica_y_endurecimiento.sql`:
+Esquema definido en `supabase/migrations/20261122000001_create_schema.sql` hasta `20261203000430_fuente_unica_y_endurecimiento.sql`:
 
 ```text
 +-----------------------------------------------------------------------------------+

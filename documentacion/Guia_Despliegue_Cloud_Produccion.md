@@ -28,8 +28,8 @@ En el **SQL Editor** de Supabase (o mediante Supabase CLI / MCP), ejecutar secue
 2. `20261122000002_rls_and_security.sql`: habilita RLS base, funciones de claims JWT y trigger de auditoría de órdenes.
 3. `20261122000003_seed_data.sql`: carga las cadenas piloto (*Marathon Sports Chile* y *Sparta Deportes*) y sucursales iniciales.
 4. `20261202000004_harden_rls_and_employee_audit.sql`: crea `auditoria_empleados`, endurece políticas RLS y agrega `fn_resolver_orden_atomica`.
-5. `20261202000005_supabase_advisors_hardening.sql`: fija `search_path = ''`, aplica `initplan`, agrega índices en llaves foráneas y políticas en particiones de ventas.
-6. `20261202000006_fuente_unica_y_endurecimiento.sql`: consolida el catálogo completo 1:1 (30 SKUs Marathon + 6 SKUs Sparta, 288 ventas históricas semanales, moneda `CLP`), agrega particiones `2027` y `2028`, revoca completamente `anon`, y crea las RPCs atómicas `fn_registrar_venta_atomica`, `fn_ajustar_conteo_atomico` y `fn_resolver_orden_v2` restringidas a `service_role`.
+5. `20261202220059_harden_functions_partitions_indexes.sql`: fija `search_path = ''`, aplica `initplan`, agrega índices en llaves foráneas y políticas en particiones de ventas.
+6. `20261203000430_fuente_unica_y_endurecimiento.sql`: consolida el catálogo completo 1:1 (30 SKUs Marathon + 6 SKUs Sparta, 288 ventas históricas semanales, moneda `CLP`), agrega particiones `2027` y `2028`, revoca completamente `anon`, y crea las RPCs atómicas `fn_registrar_venta_atomica`, `fn_ajustar_conteo_atomico` y `fn_resolver_orden_v2` restringidas a `service_role`.
 
 ### Paso 3: Obtener Credenciales de Conexión
 En **Project Settings > API Keys**:

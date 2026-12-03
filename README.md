@@ -73,8 +73,8 @@ El entorno público habilita credenciales de demostración académica para evalu
    - `20261122000002_rls_and_security.sql` (RLS inicial y trigger de auditoría).
    - `20261122000003_seed_data.sql` (Semilla base multi-inquilino).
    - `20261202000004_harden_rls_and_employee_audit.sql` (Tabla `auditoria_empleados` y resolución atómica).
-   - `20261202000005_supabase_advisors_hardening.sql` (Índices de llaves foráneas, `search_path` seguro e `initplan`).
-   - `20261202000006_fuente_unica_y_endurecimiento.sql` (Catálogo 1:1 completo de 36 SKUs, 288 ventas históricas, particiones 2027/2028, RPCs atómicas `fn_registrar_venta_atomica`, `fn_ajustar_conteo_atomico`, `fn_resolver_orden_v2` y revocación total de `anon`).
+   - `20261202220059_harden_functions_partitions_indexes.sql` (Índices de llaves foráneas, `search_path` seguro e `initplan`).
+   - `20261203000430_fuente_unica_y_endurecimiento.sql` (Catálogo 1:1 completo de 36 SKUs, 288 ventas históricas, particiones 2027/2028, RPCs atómicas `fn_registrar_venta_atomica`, `fn_ajustar_conteo_atomico`, `fn_resolver_orden_v2` y revocación total de `anon`).
 3. Configurar en `backend/.env` (usando `backend/.env.example` como base) las variables `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (clave secreta `sb_secret_*` o `service_role`) y `JWT_SECRET`.
 
 #### Opción B: Contenedor Local (Docker Compose)
