@@ -1,17 +1,20 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import express from 'express';
 import { AuthUser, UserRole } from '../types/index.js';
 import { config } from '../config/env.js';
+
+const scryptAsync = promisify(crypto.scrypt);
 
 export interface AuthenticatedRequest extends express.Request {
   user?: AuthUser;
   tenantId?: string;
 }
 
-// Catálogo de usuarios conocidos alineado al Tríptico y esquema PostgreSQL 3FN
+// Catalogo de cuentas de demostracion academica alineado a los UUIDs del esquema PostgreSQL 3FN
 export const KNOWN_USERS: Record<string, AuthUser> = {
   'gerente@marathonsports.cl': {
-    id: 'u-101',
+    id: '33333333-3333-3333-3333-333333333304',
     email: 'gerente@marathonsports.cl',
     nombre: 'Gerencia de Operaciones',
     rol: 'GERENTE_OPERACIONES',
@@ -19,7 +22,7 @@ export const KNOWN_USERS: Record<string, AuthUser> = {
     cadena_nombre: 'Marathon Sports Chile',
   },
   'tienda@marathonsports.cl': {
-    id: 'u-102',
+    id: '33333333-3333-3333-3333-333333333305',
     email: 'tienda@marathonsports.cl',
     nombre: 'Encargado Tienda Costanera',
     rol: 'ENCARGADO_TIENDA',
@@ -28,24 +31,15 @@ export const KNOWN_USERS: Record<string, AuthUser> = {
     sucursal_id: 'SUC-01',
   },
   'admin@marathonsports.cl': {
-    id: 'u-103',
+    id: '33333333-3333-3333-3333-333333333306',
     email: 'admin@marathonsports.cl',
     nombre: 'Administrador TI / Datos',
     rol: 'ADMIN_TI',
     cadena_id: '11111111-1111-1111-1111-111111111111',
     cadena_nombre: 'Marathon Sports Chile',
   },
-  // Alias retrocompatible para sesiones previas
-  'auditor@marathonsports.cl': {
-    id: 'u-103',
-    email: 'auditor@marathonsports.cl',
-    nombre: 'Administrador TI / Datos',
-    rol: 'ADMIN_TI',
-    cadena_id: '11111111-1111-1111-1111-111111111111',
-    cadena_nombre: 'Marathon Sports Chile',
-  },
   'gerente@sparta.cl': {
-    id: 'u-201',
+    id: '33333333-3333-3333-3333-333333333311',
     email: 'gerente@sparta.cl',
     nombre: 'Gerencia Sparta',
     rol: 'GERENTE_OPERACIONES',
@@ -54,7 +48,7 @@ export const KNOWN_USERS: Record<string, AuthUser> = {
   },
 };
 
-// Hashes scrypt (salt:hashHex) para verificación en tiempo constante sin texto plano en código fuente
+// Hashes scrypt (salt:hashHex) de cuentas demo academicas
 const USER_PASSWORD_HASHES: Record<string, string> = {
   'gerente@marathonsports.cl':
     'ss-mar-ger-2026:7c4768a2feba0dbb7238c67112eecab8e237f6d2936c4631f9fc2f617540f44c',
@@ -62,35 +56,42 @@ const USER_PASSWORD_HASHES: Record<string, string> = {
     'ss-mar-tie-2026:6741a60b37abb58e1d58de1f714824a6afec3a1cc2aee45ad687e0f6beae8223',
   'admin@marathonsports.cl':
     'ss-mar-adm-2026:7e3cc0541f7bb088fbbcc812cbbfbd795690ceed3da58a8443e2abf151e99498',
-  'auditor@marathonsports.cl':
-    'ss-mar-aud-2026:3c5545a466380dc6cd13432179ec4ebaff2831b551665163b8aecaa45bb955b6',
   'gerente@sparta.cl':
     'ss-spa-ger-2026:31532e3716cd99074f9cc40f479531bdf43b686f72ae611f83c2e22ce22fecaf',
 };
 
+// Hash ficticio para ejecutar scrypt siempre con igual latencia y mitigar enumeracion por tiempo
+const DUMMY_HASH =
+  'ss-dummy-salt-00:0000000000000000000000000000000000000000000000000000000000000000';
+
 /**
- * Verifica contraseña usando scrypt + comparación en tiempo constante (timingSafeEqual).
- * Si existe DEMO_PASSWORD explícito en variables de entorno, compara en tiempo constante contra ella.
+ * Verifica contrasena usando crypto.scrypt asincrono + timingSafeEqual.
+ * Ejecuta derivacion incluso para correos inexistentes para homogeneizar tiempos.
  */
-export function verifyUserPassword(email: string, candidatePassword: string): boolean {
+export async function verifyUserPassword(
+  email: string,
+  candidatePassword: string
+): Promise<boolean> {
   const normalizedEmail = email.toLowerCase();
 
+  // DEMO_PASSWORD solo se admite fuera de produccion para evitar clave unica global en prod
   const envOverride = process.env.DEMO_PASSWORD;
-  if (envOverride && envOverride.length > 0) {
+  if (config.nodeEnv !== 'production' && envOverride && envOverride.length > 0) {
     const candidateHash = crypto.createHash('sha256').update(candidatePassword).digest();
     const expectedHash = crypto.createHash('sha256').update(envOverride).digest();
-    return crypto.timingSafeEqual(candidateHash, expectedHash);
+    return Boolean(KNOWN_USERS[normalizedEmail]) && crypto.timingSafeEqual(candidateHash, expectedHash);
   }
 
   const stored = USER_PASSWORD_HASHES[normalizedEmail];
-  if (!stored) return false;
-
-  const [salt, hashHex] = stored.split(':');
+  const target = stored || DUMMY_HASH;
+  const [salt, hashHex] = target.split(':');
   if (!salt || !hashHex) return false;
 
-  const derived = crypto.scryptSync(candidatePassword, salt, 32);
+  const derived = (await scryptAsync(candidatePassword, salt, 32)) as Buffer;
   const expected = Buffer.from(hashHex, 'hex');
-  if (derived.length !== expected.length) return false;
+  if (!stored || derived.length !== expected.length) {
+    return false;
+  }
   return crypto.timingSafeEqual(derived, expected);
 }
 
@@ -115,8 +116,8 @@ function signSegment(data: string): string {
 }
 
 /**
- * Genera un JWT estándar RFC 7519 firmado con HMAC-SHA256 (HS256)
- * incluyendo claims de tenant (cadena_id) y rol RBAC.
+ * Genera un JWT estandar RFC 7519 firmado con HMAC-SHA256 (HS256)
+ * incluyendo claims de tenant (cadena_id), rol RBAC y expiracion obligatoria.
  */
 export function generateToken(user: AuthUser): string {
   const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
@@ -125,7 +126,7 @@ export function generateToken(user: AuthUser): string {
     JSON.stringify({
       ...user,
       iat: nowSec,
-      exp: nowSec + 24 * 60 * 60, // 24 horas
+      exp: nowSec + 24 * 60 * 60,
     })
   );
   const signature = signSegment(`${header}.${payload}`);
@@ -149,7 +150,7 @@ interface JwtPayload {
 }
 
 /**
- * Verifica firma criptográfica HS256 (constant-time) y expiración del JWT.
+ * Verifica firma criptografica HS256 (constant-time), algoritmo, rol valido y claim exp obligatorio.
  */
 export function verifyToken(token: string): AuthUser | null {
   try {
@@ -174,7 +175,9 @@ export function verifyToken(token: string): AuthUser | null {
 
     const parsed = JSON.parse(fromBase64Url(payloadB64)) as JwtPayload;
     const nowSec = Math.floor(Date.now() / 1000);
-    if (typeof parsed.exp === 'number' && parsed.exp < nowSec) {
+
+    // Exigir expiracion numerica valida (rechaza tokens sin exp)
+    if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp) || parsed.exp <= nowSec) {
       return null;
     }
 
@@ -183,23 +186,19 @@ export function verifyToken(token: string): AuthUser | null {
       typeof parsed.rol === 'string' &&
       typeof parsed.email === 'string'
     ) {
-      let normalizedRole = parsed.rol;
-      if (normalizedRole === 'JEFE_TIENDA') normalizedRole = 'ENCARGADO_TIENDA';
-      if (normalizedRole === 'AUDITOR') normalizedRole = 'ADMIN_TI';
-
       if (
-        normalizedRole !== 'GERENTE_OPERACIONES' &&
-        normalizedRole !== 'ENCARGADO_TIENDA' &&
-        normalizedRole !== 'ADMIN_TI'
+        parsed.rol !== 'GERENTE_OPERACIONES' &&
+        parsed.rol !== 'ENCARGADO_TIENDA' &&
+        parsed.rol !== 'ADMIN_TI'
       ) {
         return null;
       }
 
       return {
-        id: typeof parsed.id === 'string' ? parsed.id : 'u-000',
+        id: typeof parsed.id === 'string' ? parsed.id : '00000000-0000-0000-0000-000000000000',
         email: parsed.email,
         nombre: typeof parsed.nombre === 'string' ? parsed.nombre : 'Usuario',
-        rol: normalizedRole as UserRole,
+        rol: parsed.rol as UserRole,
         cadena_id: parsed.cadena_id,
         cadena_nombre:
           typeof parsed.cadena_nombre === 'string' ? parsed.cadena_nombre : 'SportStockAI',
@@ -213,7 +212,7 @@ export function verifyToken(token: string): AuthUser | null {
 }
 
 /**
- * Middleware de cabeceras HTTP de seguridad (endurecimiento equivalente a Helmet).
+ * Middleware de cabeceras HTTP de seguridad para la API REST.
  */
 export function securityHeaders(
   req: express.Request,
@@ -226,6 +225,8 @@ export function securityHeaders(
   res.setHeader('X-XSS-Protection', '0');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  res.setHeader('Cache-Control', 'no-store');
 
   if (config.nodeEnv === 'production' || req.secure) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -239,37 +240,80 @@ interface RateBucket {
   resetAt: number;
 }
 
+export interface LoginRateLimiterMiddleware extends express.RequestHandler {
+  resetSuccess: (req: express.Request) => void;
+}
+
 /**
- * Limitador de tasa por IP para protección contra fuerza bruta en /api/v1/auth/login.
+ * Limitador de tasa con clave compuesta IP + correo (y tope de proteccion por IP),
+ * politica LRU acotada y reinicio tras autenticacion exitosa.
  */
-export function createLoginRateLimiter(options?: { windowMs?: number; maxAttempts?: number }) {
+export function createLoginRateLimiter(options?: {
+  windowMs?: number;
+  maxAttempts?: number;
+  maxBuckets?: number;
+}): LoginRateLimiterMiddleware {
   const windowMs = options?.windowMs ?? 15 * 60 * 1000;
   const maxAttempts = options?.maxAttempts ?? 15;
+  const maxBuckets = options?.maxBuckets ?? 2000;
   const buckets = new Map<string, RateBucket>();
 
-  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    // Usa req.ip (validado por Express trust proxy) evitando spoofing directo de X-Forwarded-For
+  const extractKeys = (req: express.Request): { compositeKey: string; ipKey: string } => {
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const rawEmail =
+      req.body && typeof req.body === 'object' && typeof (req.body as { email?: unknown }).email === 'string'
+        ? (req.body as { email: string }).email.trim().toLowerCase().slice(0, 120)
+        : '';
+    return {
+      compositeKey: rawEmail ? `acct:${clientIp}|${rawEmail}` : `acct:${clientIp}`,
+      ipKey: `ip:${clientIp}`,
+    };
+  };
 
-    const now = Date.now();
-    if (buckets.size > 500) {
-      for (const [key, bucket] of buckets.entries()) {
-        if (bucket.resetAt <= now) {
-          buckets.delete(key);
-        }
+  const pruneIfNeeded = (now: number) => {
+    if (buckets.size < maxBuckets) return;
+    for (const [key, bucket] of buckets.entries()) {
+      if (bucket.resetAt <= now) {
+        buckets.delete(key);
       }
     }
+    while (buckets.size >= maxBuckets) {
+      const oldestKey = buckets.keys().next().value;
+      if (!oldestKey) break;
+      buckets.delete(oldestKey);
+    }
+  };
 
-    const existing = buckets.get(clientIp);
-
+  const bump = (key: string, now: number, limit: number): { blocked: boolean; retryAfterSec: number } => {
+    const existing = buckets.get(key);
     if (!existing || existing.resetAt <= now) {
-      buckets.set(clientIp, { count: 1, resetAt: now + windowMs });
-      return next();
+      pruneIfNeeded(now);
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      return { blocked: false, retryAfterSec: 0 };
     }
 
+    // Reinsertar al final para comportamiento LRU
+    buckets.delete(key);
     existing.count += 1;
-    if (existing.count > maxAttempts) {
-      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    buckets.set(key, existing);
+
+    if (existing.count > limit) {
+      return {
+        blocked: true,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+      };
+    }
+    return { blocked: false, retryAfterSec: 0 };
+  };
+
+  const middleware = ((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const now = Date.now();
+    const { compositeKey, ipKey } = extractKeys(req);
+    const accountCheck = bump(compositeKey, now, maxAttempts);
+    const ipCheck = bump(ipKey, now, maxAttempts * 3);
+
+    if (accountCheck.blocked || ipCheck.blocked) {
+      const retryAfterSec = Math.max(accountCheck.retryAfterSec, ipCheck.retryAfterSec);
       res.setHeader('Retry-After', String(retryAfterSec));
       return res.status(429).json({
         type: 'https://api.sportstock.ai/errors/too-many-requests',
@@ -281,13 +325,20 @@ export function createLoginRateLimiter(options?: { windowMs?: number; maxAttempt
     }
 
     return next();
+  }) as LoginRateLimiterMiddleware;
+
+  middleware.resetSuccess = (req: express.Request) => {
+    const { compositeKey } = extractKeys(req);
+    buckets.delete(compositeKey);
   };
+
+  return middleware;
 }
 
 export const loginRateLimiter = createLoginRateLimiter();
 
 /**
- * Middleware que exige autenticación estricta (Bearer JWT HS256).
+ * Middleware que exige autenticacion estricta (Bearer JWT HS256).
  */
 export function requireAuth(
   req: AuthenticatedRequest,
@@ -325,9 +376,11 @@ export function requireAuth(
 }
 
 /**
- * Middleware que permite lectura en modo consulta demo, inyectando tenant desde el JWT
- * o usando la cadena predeterminada. Si ALLOW_PUBLIC_DEMO_READ=false (piloto productivo),
- * exige autenticación Bearer estricta (HTTP 401).
+ * Middleware de lectura de demostracion academica:
+ * - Si ALLOW_PUBLIC_DEMO_READ === 'false', exige Bearer JWT valido (401).
+ * - Si el cliente envia cabecera Authorization, DEBE ser un Bearer JWT valido;
+ *   si es invalido o expirado responde HTTP 401 (nunca cae a otra cadena).
+ * - Solo cuando no existe cabecera Authorization permite lectura demo de Marathon.
  */
 export function optionalAuth(
   req: AuthenticatedRequest,
@@ -339,15 +392,8 @@ export function optionalAuth(
   }
 
   const authHeader = req.headers.authorization;
-
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.substring(7).trim();
-    const user = verifyToken(token);
-    if (user) {
-      req.user = user;
-      req.tenantId = user.cadena_id;
-      return next();
-    }
+  if (authHeader !== undefined && authHeader.trim().length > 0) {
+    return requireAuth(req, res, next);
   }
 
   req.user = KNOWN_USERS['gerente@marathonsports.cl'];

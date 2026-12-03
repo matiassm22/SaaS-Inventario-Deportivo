@@ -1,47 +1,92 @@
 import 'package:flutter/material.dart';
-import '../../../../main.dart';
 import '../../../../core/constants/app_colors.dart';
+import '../../../../core/theme/theme_controller.dart';
 import '../../data/inventory_api_service.dart';
 import '../../domain/models/store_item.dart';
 import 'barcode_scanner_screen.dart';
 
 class StoreHomeScreen extends StatefulWidget {
-  const StoreHomeScreen({super.key});
+  final InventoryApiService? apiService;
+
+  const StoreHomeScreen({super.key, this.apiService});
 
   @override
   State<StoreHomeScreen> createState() => _StoreHomeScreenState();
 }
 
 class _StoreHomeScreenState extends State<StoreHomeScreen> {
-  final InventoryApiService _apiService = InventoryApiService();
+  late final InventoryApiService _apiService;
+  late final bool _ownsApiService;
   final TextEditingController _searchController = TextEditingController();
 
-  List<StoreItem> _items = [];
+  List<StoreItem> _items = <StoreItem>[];
+  final Set<String> _busyKeys = <String>{};
   bool _isLoading = false;
-  bool _isOffline = false;
+  InventoryFetchStatus? _lastStatus;
+  String? _errorBanner;
   String _searchQuery = '';
 
   @override
   void initState() {
     super.initState();
+    _ownsApiService = widget.apiService == null;
+    _apiService = widget.apiService ?? InventoryApiService();
     _loadInventory();
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    if (_ownsApiService) {
+      _apiService.dispose();
+    }
     super.dispose();
   }
 
+  String get _activeBranchTitle {
+    if (_apiService.sucursalId != null && _items.isNotEmpty) {
+      return _items.first.sucursalNombre;
+    }
+    if (_apiService.sucursalId != null) {
+      return 'Sucursal ${_apiService.sucursalId}';
+    }
+    if (_items.isNotEmpty) {
+      final uniqueBranches = _items.map((e) => e.sucursalNombre).toSet();
+      if (uniqueBranches.length == 1) {
+        return uniqueBranches.first;
+      }
+      return '${uniqueBranches.length} sucursales activas';
+    }
+    return _apiService.cadenaNombre;
+  }
+
   Future<void> _loadInventory() async {
-    setState(() => _isLoading = true);
-    final items = await _apiService.fetchStoreInventory();
-    if (mounted) {
+    setState(() {
+      _isLoading = true;
+      _errorBanner = null;
+    });
+
+    final result = await _apiService.fetchStoreInventory();
+    if (!mounted) return;
+
+    if (result.isSuccess) {
       setState(() {
-        _items = items;
-        _isOffline = _apiService.lastFetchWasOffline;
+        _items = result.items;
+        _lastStatus = result.status;
+        _errorBanner = null;
         _isLoading = false;
       });
+      return;
+    }
+
+    setState(() {
+      _lastStatus = result.status;
+      _errorBanner = result.error ?? 'Error al cargar inventario.';
+      _isLoading = false;
+    });
+
+    if (result.isUnauthorized) {
+      await _showLoginDialog();
     }
   }
 
@@ -51,13 +96,23 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
       builder: (_) => _StoreLoginDialog(apiService: _apiService),
     );
     if (loggedIn == true && mounted) {
+      await _apiService.fetchProfile();
       await _loadInventory();
     }
   }
 
+  Future<void> _handleLogout() async {
+    _apiService.clearSession();
+    setState(() {
+      _items = <StoreItem>[];
+      _errorBanner = null;
+    });
+    await _loadInventory();
+  }
+
   Future<void> _openScanner() async {
     final scannedCode = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (context) => const BarcodeScannerScreen()),
+      MaterialPageRoute<String>(builder: (context) => const BarcodeScannerScreen()),
     );
 
     if (scannedCode != null && scannedCode.isNotEmpty && mounted) {
@@ -80,83 +135,123 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
   }
 
   Future<void> _handleConfirmItem(StoreItem item) async {
-    setState(() => item.isCounted = !item.isCounted);
-    final result = await _apiService.adjustStoreCount(item.sku, item.stockActual);
-
-    if (mounted) {
-      final palette = AppColors.of(context);
-      final feedback = result.success
-          ? 'Conteo verificado y sincronizado para ${item.sku} (${item.stockActual} u.)'
-          : (result.message ?? 'Conteo marcado localmente para ${item.sku}');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            feedback,
-            style: TextStyle(color: palette.textPrimary),
-          ),
-          backgroundColor: palette.surface,
-          action: result.requiresAuth
-              ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
-              : null,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    if (!_apiService.isAuthenticated) {
+      await _showLoginDialog();
+      return;
     }
+
+    final key = item.compositeKey;
+    if (_busyKeys.contains(key)) return;
+
+    final previousCounted = item.isCounted;
+    setState(() {
+      _busyKeys.add(key);
+      item.isCounted = true;
+    });
+
+    final result = await _apiService.adjustStoreCount(
+      item.sku,
+      item.stockActual,
+      sucursalId: item.sucursalCodigo,
+      observacion: 'Conteo físico confirmado en app móvil',
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _busyKeys.remove(key);
+      if (!result.success) {
+        item.isCounted = previousCounted;
+      }
+    });
+
+    final palette = AppColors.of(context);
+    final feedback = result.success
+        ? 'Conteo verificado y sincronizado para ${item.sku} (${item.stockActual} u.)'
+        : (result.message ?? 'No fue posible confirmar el conteo en el servidor.');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(feedback, style: TextStyle(color: palette.textPrimary)),
+        backgroundColor: palette.surface,
+        action: result.requiresAuth
+            ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
+            : null,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  AlertLevel _computeLevel(int stockActual, int stockMinimo) {
+    if (stockActual == 0 || stockActual <= (stockMinimo * 0.5).ceil()) {
+      return AlertLevel.critical;
+    }
+    if (stockActual <= stockMinimo) {
+      return AlertLevel.warning;
+    }
+    if (stockMinimo > 0 && stockActual > stockMinimo * 2.5) {
+      return AlertLevel.overstock;
+    }
+    return AlertLevel.optimal;
   }
 
   Future<void> _handleRecordSale(StoreItem item) async {
     if (item.stockActual <= 0) return;
 
+    if (!_apiService.isAuthenticated) {
+      await _showLoginDialog();
+      return;
+    }
+
+    final key = item.compositeKey;
+    if (_busyKeys.contains(key)) return;
+
     final previousStock = item.stockActual;
     final previousLevel = item.level;
 
     setState(() {
+      _busyKeys.add(key);
       item.stockActual = item.stockActual - 1;
-      if (item.stockActual == 0 || item.stockActual <= (item.stockMinimo * 0.5).ceil()) {
-        item.level = AlertLevel.critical;
-      } else if (item.stockActual <= item.stockMinimo) {
-        item.level = AlertLevel.warning;
-      } else if (item.stockMinimo > 0 && item.stockActual > item.stockMinimo * 2.5) {
-        item.level = AlertLevel.overstock;
-      } else {
-        item.level = AlertLevel.optimal;
+      item.level = _computeLevel(item.stockActual, item.stockMinimo);
+    });
+
+    final result = await _apiService.recordStoreSale(
+      item.sku,
+      1,
+      sucursalId: item.sucursalCodigo,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _busyKeys.remove(key);
+      if (!result.success) {
+        item.stockActual = previousStock;
+        item.level = previousLevel;
+      } else if (result.updatedStock != null) {
+        item.stockActual = result.updatedStock!;
+        item.level = _computeLevel(item.stockActual, item.stockMinimo);
       }
     });
 
-    final result = await _apiService.recordStoreSale(item.sku, 1);
-
-    if (result.requiresAuth && mounted) {
-      setState(() {
-        item.stockActual = previousStock;
-        item.level = previousLevel;
-      });
-    }
-
-    if (mounted) {
-      final palette = AppColors.of(context);
-      final feedback = result.success
-          ? 'Venta registrada (-1 u.) en ${item.sku}. Stock actual: ${item.stockActual} u.'
-          : (result.message ?? 'No fue posible sincronizar la venta.');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            feedback,
-            style: TextStyle(color: palette.textPrimary),
-          ),
-          backgroundColor: palette.surface,
-          action: result.requiresAuth
-              ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
-              : null,
-          duration: const Duration(seconds: 3),
-        ),
-      );
-    }
+    final palette = AppColors.of(context);
+    final feedback = result.success
+        ? 'Venta registrada (-1 u.) en ${item.sku}. Stock actual: ${item.stockActual} u.'
+        : (result.message ?? 'No fue posible sincronizar la venta.');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(feedback, style: TextStyle(color: palette.textPrimary)),
+        backgroundColor: palette.surface,
+        action: result.requiresAuth
+            ? SnackBarAction(label: 'Iniciar sesión', onPressed: _showLoginDialog)
+            : null,
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppColors.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isConnected = _lastStatus == InventoryFetchStatus.ok;
 
     final filtered = _items
         .where((x) =>
@@ -182,8 +277,9 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: palette.textPrimary),
             ),
             Text(
-              'Sucursal Costanera Center',
+              _activeBranchTitle,
               style: TextStyle(fontSize: 12, color: palette.textMuted),
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),
@@ -201,23 +297,27 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
             tooltip: 'Escanear SKU',
             onPressed: _openScanner,
           ),
-          IconButton(
-            icon: Icon(
-              _apiService.isAuthenticated ? Icons.verified_user_outlined : Icons.login,
-              color: _apiService.isAuthenticated ? palette.optimalGreen : palette.warningAmber,
+          if (_apiService.isAuthenticated)
+            IconButton(
+              icon: Icon(Icons.logout, color: palette.textSecondary),
+              tooltip: 'Cerrar sesión',
+              onPressed: _handleLogout,
+            )
+          else
+            IconButton(
+              icon: Icon(Icons.login, color: palette.warningAmber),
+              tooltip: 'Iniciar sesión JWT',
+              onPressed: _showLoginDialog,
             ),
-            tooltip: _apiService.isAuthenticated ? 'Sesión autenticada' : 'Iniciar sesión JWT',
-            onPressed: _showLoginDialog,
-          ),
           CircleAvatar(
             radius: 16,
             backgroundColor: palette.optimalGreenBg,
             child: Text(
-              'ET',
+              _apiService.userInitials,
               style: TextStyle(fontSize: 10, color: palette.optimalGreen, fontWeight: FontWeight.bold),
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -237,7 +337,6 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Saludo de turno y estado de conectividad
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -247,13 +346,18 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       children: [
                         Text(
                           'Panel de Tienda',
-                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: palette.textPrimary),
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: palette.textPrimary,
+                          ),
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 4),
                         Text(
                           '${_apiService.cadenaNombre} · ${_apiService.userName}',
                           style: TextStyle(fontSize: 12, color: palette.textMuted),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
@@ -261,23 +365,74 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
-                      color: _isOffline ? palette.warningAmberBg : palette.optimalGreenBg,
+                      color: isConnected ? palette.optimalGreenBg : palette.warningAmberBg,
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
-                      _isOffline ? 'Modo offline' : 'Cloud activo',
+                      isConnected ? 'API en línea' : 'Sin sincronizar',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
-                        color: _isOffline ? palette.warningAmber : palette.optimalGreen,
+                        color: isConnected ? palette.optimalGreen : palette.warningAmber,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
 
-              // Semáforo dinámico de contadores
+              if (!_apiService.isAuthenticated)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: palette.warningAmberBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: palette.warningAmber),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Modo consulta pública. Inicia sesión para confirmar conteos o registrar ventas.',
+                          style: TextStyle(fontSize: 12, color: palette.warningAmber),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _showLoginDialog,
+                        child: const Text('Ingresar'),
+                      ),
+                    ],
+                  ),
+                ),
+
+              if (_errorBanner != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: palette.criticalRedBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: palette.criticalRed),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _errorBanner!,
+                          style: TextStyle(fontSize: 12, color: palette.criticalRed),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _loadInventory,
+                        child: const Text('Reintentar'),
+                      ),
+                    ],
+                  ),
+                ),
+
               Container(
                 padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                 decoration: BoxDecoration(
@@ -300,7 +455,6 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
               ),
               const SizedBox(height: 16),
 
-              // Buscador
               TextField(
                 controller: _searchController,
                 style: TextStyle(color: palette.textPrimary, fontSize: 14),
@@ -311,6 +465,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                   prefixIcon: Icon(Icons.search, color: palette.textMuted),
                   suffixIcon: _searchQuery.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Limpiar búsqueda',
                           icon: Icon(Icons.clear, color: palette.textMuted, size: 18),
                           onPressed: () {
                             _searchController.clear();
@@ -318,6 +473,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                           },
                         )
                       : IconButton(
+                          tooltip: 'Escanear código de barras',
                           icon: Icon(Icons.qr_code_scanner, color: palette.optimalGreen),
                           onPressed: _openScanner,
                         ),
@@ -340,7 +496,6 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
               ),
               const SizedBox(height: 20),
 
-              // Feed de Alertas Prioritarias
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -372,7 +527,9 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       Icon(Icons.search_off, color: palette.textMuted, size: 36),
                       const SizedBox(height: 8),
                       Text(
-                        _searchQuery.isEmpty ? 'No hay registros cargados' : 'No se encontró el SKU "$_searchQuery"',
+                        _searchQuery.isEmpty
+                            ? 'No hay registros cargados en esta sucursal'
+                            : 'No se encontró el SKU "$_searchQuery"',
                         style: TextStyle(color: palette.textMuted, fontSize: 13),
                       ),
                     ],
@@ -413,6 +570,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
     final isCritical = item.level == AlertLevel.critical;
     final isWarning = item.level == AlertLevel.warning;
     final isOverstock = item.level == AlertLevel.overstock;
+    final isBusy = _busyKeys.contains(item.compositeKey);
 
     final badgeBg = isCritical
         ? palette.criticalRedBg
@@ -458,22 +616,19 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                 ),
                 child: Text(
                   badgeText,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: badgeFg,
-                  ),
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: badgeFg),
                 ),
               ),
-              Text(item.sku, style: TextStyle(fontSize: 10, color: palette.textMuted, fontFamily: 'monospace')),
+              Text(
+                '${item.sku} · ${item.sucursalCodigo}',
+                style: TextStyle(fontSize: 10, color: palette.textMuted, fontFamily: 'monospace'),
+              ),
             ],
           ),
           const SizedBox(height: 10),
           Text(item.title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: palette.textPrimary)),
           Text(item.variant, style: TextStyle(fontSize: 11, color: palette.textMuted)),
           const SizedBox(height: 12),
-
-          // Stock Info Row
           Container(
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
             decoration: BoxDecoration(color: palette.background, borderRadius: BorderRadius.circular(8)),
@@ -486,11 +641,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                     Text('Stock actual', style: TextStyle(fontSize: 9, color: palette.textMuted)),
                     Text(
                       '${item.stockActual} u.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: badgeFg,
-                      ),
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: badgeFg),
                     ),
                   ],
                 ),
@@ -499,7 +650,10 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Mínimo requerido', style: TextStyle(fontSize: 9, color: palette.textMuted)),
-                    Text('${item.stockMinimo} u.', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: palette.textPrimary)),
+                    Text(
+                      '${item.stockMinimo} u.',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: palette.textPrimary),
+                    ),
                   ],
                 ),
                 Container(width: 1, height: 20, color: palette.border),
@@ -507,15 +661,16 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Llega reposición', style: TextStyle(fontSize: 9, color: palette.textMuted)),
-                    Text(item.etaReposicion, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: palette.optimalGreen)),
+                    Text(
+                      item.etaReposicion,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: palette.optimalGreen),
+                    ),
                   ],
                 ),
               ],
             ),
           ),
           const SizedBox(height: 12),
-
-          // Acciones: Confirmar Conteo y Registrar Venta (-1)
           Row(
             children: [
               Expanded(
@@ -529,14 +684,18 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       backgroundColor: item.isCounted ? palette.optimalGreenBg : Colors.transparent,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    onPressed: () => _handleConfirmItem(item),
+                    onPressed: isBusy ? null : () => _handleConfirmItem(item),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         if (item.isCounted) const Icon(Icons.check, size: 15),
                         if (item.isCounted) const SizedBox(width: 4),
                         Text(
-                          item.isCounted ? 'Confirmado' : 'Confirmar rack',
+                          isBusy
+                              ? 'Guardando...'
+                              : item.isCounted
+                                  ? 'Confirmado'
+                                  : 'Confirmar rack',
                           style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
                         ),
                       ],
@@ -555,7 +714,7 @@ class _StoreHomeScreenState extends State<StoreHomeScreen> {
                       side: BorderSide(color: palette.overstockBlue),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    onPressed: item.stockActual > 0 ? () => _handleRecordSale(item) : null,
+                    onPressed: (!isBusy && item.stockActual > 0) ? () => _handleRecordSale(item) : null,
                     child: const Text(
                       'Venta (-1)',
                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
@@ -590,7 +749,7 @@ class _StoreLoginDialogState extends State<_StoreLoginDialog> {
   void initState() {
     super.initState();
     _emailCtrl = TextEditingController(text: 'tienda@marathonsports.cl');
-    _passCtrl = TextEditingController();
+    _passCtrl = TextEditingController(text: 'Password123!');
   }
 
   @override
@@ -631,7 +790,13 @@ class _StoreLoginDialogState extends State<_StoreLoginDialog> {
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Text(
+            'Cuenta demo académica precargada (Encargado de Tienda).',
+            style: TextStyle(color: palette.textMuted, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
           if (_errorMsg != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),

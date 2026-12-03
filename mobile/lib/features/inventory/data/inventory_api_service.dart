@@ -2,11 +2,35 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../domain/models/store_item.dart';
 
+enum InventoryFetchStatus {
+  ok,
+  unauthorized,
+  serverError,
+  networkError,
+  invalidPayload,
+}
+
+class StoreFetchResult {
+  final InventoryFetchStatus status;
+  final List<StoreItem> items;
+  final String? error;
+
+  const StoreFetchResult({
+    required this.status,
+    required this.items,
+    this.error,
+  });
+
+  bool get isSuccess => status == InventoryFetchStatus.ok;
+  bool get isUnauthorized => status == InventoryFetchStatus.unauthorized;
+}
+
 class AuthSessionResult {
   final bool success;
   final String? userName;
   final String? userRole;
   final String? cadenaNombre;
+  final String? sucursalId;
   final String? error;
 
   const AuthSessionResult({
@@ -14,6 +38,7 @@ class AuthSessionResult {
     this.userName,
     this.userRole,
     this.cadenaNombre,
+    this.sucursalId,
     this.error,
   });
 }
@@ -21,41 +46,68 @@ class AuthSessionResult {
 class StoreActionResult {
   final bool success;
   final bool requiresAuth;
+  final int? updatedStock;
   final String? message;
 
   const StoreActionResult({
     required this.success,
     this.requiresAuth = false,
+    this.updatedStock,
     this.message,
   });
 }
 
 class InventoryApiService {
-  // Configurable vía --dart-define=API_URL=...; apunta por defecto a la API Cloud en producción
   static const String _defaultApiUrl = String.fromEnvironment(
     'API_URL',
     defaultValue: 'https://sportstock-backend.onrender.com/api/v1',
   );
 
   // Timeout tolerante al arranque en frío (cold start) de Render Free Tier
-  static const Duration requestTimeout = Duration(seconds: 18);
+  static const Duration requestTimeout = Duration(seconds: 25);
 
   final String baseUrl;
-  String? _authToken;
-  String _userName = 'Encargado de Tienda';
-  String _userRole = 'ENCARGADO_TIENDA';
-  String _cadenaNombre = 'Marathon Sports Chile';
-  bool _lastFetchWasOffline = false;
+  final http.Client _client;
+  final bool _ownsClient;
 
-  InventoryApiService({String? baseUrl, String? initialToken})
-      : baseUrl = baseUrl ?? _defaultApiUrl,
-        _authToken = initialToken;
+  String? _authToken;
+  String _userName = 'Modo consulta';
+  String _userRole = 'INVITADO';
+  String _cadenaNombre = 'SportStockAI';
+  String? _sucursalId;
+
+  InventoryApiService({
+    String? baseUrl,
+    String? initialToken,
+    http.Client? client,
+  })  : baseUrl = baseUrl ?? _defaultApiUrl,
+        _authToken = initialToken,
+        _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   bool get isAuthenticated => _authToken != null && _authToken!.isNotEmpty;
-  bool get lastFetchWasOffline => _lastFetchWasOffline;
   String get userName => _userName;
   String get userRole => _userRole;
   String get cadenaNombre => _cadenaNombre;
+  String? get sucursalId => _sucursalId;
+
+  String get userInitials {
+    if (!isAuthenticated) return 'IN';
+    final parts = _userName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'US';
+    final raw = parts.map((p) => p[0]).join().toUpperCase();
+    return raw.length >= 2 ? raw.substring(0, 2) : raw;
+  }
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   Map<String, String> buildHeaders({bool includeJson = true}) {
     final headers = <String, String>{};
@@ -70,6 +122,38 @@ class InventoryApiService {
 
   void clearSession() {
     _authToken = null;
+    _userName = 'Modo consulta';
+    _userRole = 'INVITADO';
+    _cadenaNombre = 'SportStockAI';
+    _sucursalId = null;
+  }
+
+  Map<String, dynamic>? _decodeJsonMap(String body) {
+    try {
+      final Object? decoded = json.decode(body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _applyUserMap(Map<String, dynamic> user) {
+    final name = user['nombre'];
+    final role = user['rol'];
+    final chain = user['cadena_nombre'];
+    final branch = user['sucursal_id'];
+
+    if (name is String && name.isNotEmpty) _userName = name;
+    if (role is String && role.isNotEmpty) _userRole = role;
+    if (chain is String && chain.isNotEmpty) _cadenaNombre = chain;
+    if (branch is String && branch.isNotEmpty) {
+      _sucursalId = branch;
+    } else {
+      _sucursalId = null;
+    }
   }
 
   /// Autentica contra POST /api/v1/auth/login y guarda el JWT HS256 en memoria de sesión
@@ -79,37 +163,45 @@ class InventoryApiService {
   }) async {
     try {
       final uri = Uri.parse('$baseUrl/auth/login');
-      final response = await http
+      final response = await _client
           .post(
             uri,
-            headers: const {'Content-Type': 'application/json'},
-            body: json.encode({
+            headers: const <String, String>{'Content-Type': 'application/json'},
+            body: json.encode(<String, String>{
               'email': email.trim().toLowerCase(),
               'password': password,
             }),
           )
           .timeout(requestTimeout);
 
-      final data = json.decode(response.body) as Map<String, dynamic>;
-      if (response.statusCode == 200 && data['success'] == true && data['token'] is String) {
-        _authToken = data['token'] as String;
-        final user = data['user'] as Map<String, dynamic>?;
-        if (user != null) {
-          _userName = (user['nombre'] ?? _userName).toString();
-          _userRole = (user['rol'] ?? _userRole).toString();
-          _cadenaNombre = (user['cadena_nombre'] ?? _cadenaNombre).toString();
+      final data = _decodeJsonMap(response.body);
+      if (data == null) {
+        return const AuthSessionResult(
+          success: false,
+          error: 'El servidor devolvió una respuesta inválida.',
+        );
+      }
+
+      final token = data['token'];
+      if (response.statusCode == 200 && data['success'] == true && token is String) {
+        _authToken = token;
+        final userObj = data['user'];
+        if (userObj is Map<String, dynamic>) {
+          _applyUserMap(userObj);
         }
         return AuthSessionResult(
           success: true,
           userName: _userName,
           userRole: _userRole,
           cadenaNombre: _cadenaNombre,
+          sucursalId: _sucursalId,
         );
       }
 
+      final detail = data['detail'] ?? data['error'] ?? 'Credenciales inválidas.';
       return AuthSessionResult(
         success: false,
-        error: (data['detail'] ?? data['error'] ?? 'Credenciales inválidas').toString(),
+        error: detail.toString(),
       );
     } catch (_) {
       return const AuthSessionResult(
@@ -119,32 +211,92 @@ class InventoryApiService {
     }
   }
 
-  /// Consulta el inventario de tienda en vivo desde el backend de SportStockAI
-  Future<List<StoreItem>> fetchStoreInventory({String? sucursalId}) async {
+  /// Refresca el perfil del usuario autenticado desde GET /api/v1/auth/me
+  Future<bool> fetchProfile() async {
+    if (!isAuthenticated) return false;
+    try {
+      final uri = Uri.parse('$baseUrl/auth/me');
+      final response = await _client
+          .get(uri, headers: buildHeaders(includeJson: false))
+          .timeout(requestTimeout);
+      if (response.statusCode == 401) {
+        clearSession();
+        return false;
+      }
+      final data = _decodeJsonMap(response.body);
+      final userObj = data?['user'];
+      if (response.statusCode == 200 && userObj is Map<String, dynamic>) {
+        _applyUserMap(userObj);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Consulta el inventario de tienda en vivo desde el backend de SportStockAI sin ocultar errores
+  Future<StoreFetchResult> fetchStoreInventory({String? sucursalId}) async {
+    final effectiveBranch = sucursalId ?? _sucursalId;
     try {
       final uri = Uri.parse('$baseUrl/tienda/inventario').replace(
-        queryParameters: sucursalId != null ? {'sucursal_id': sucursalId} : null,
+        queryParameters: effectiveBranch != null && effectiveBranch.isNotEmpty
+            ? <String, String>{'sucursal_id': effectiveBranch}
+            : null,
       );
 
-      final response = await http
+      final response = await _client
           .get(uri, headers: buildHeaders(includeJson: false))
           .timeout(requestTimeout);
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        if (data['success'] == true && data['data'] is List) {
-          _lastFetchWasOffline = false;
-          return (data['data'] as List)
-              .map((item) => StoreItem.fromJson(item as Map<String, dynamic>))
-              .toList();
+      if (response.statusCode == 401) {
+        clearSession();
+        return const StoreFetchResult(
+          status: InventoryFetchStatus.unauthorized,
+          items: <StoreItem>[],
+          error: 'Tu sesión expiró o el token no es válido. Inicia sesión nuevamente.',
+        );
+      }
+
+      if (response.statusCode != 200) {
+        final data = _decodeJsonMap(response.body);
+        final msg = (data?['detail'] ?? data?['error'] ?? 'Error del servidor (HTTP ${response.statusCode}).')
+            .toString();
+        return StoreFetchResult(
+          status: InventoryFetchStatus.serverError,
+          items: const <StoreItem>[],
+          error: msg,
+        );
+      }
+
+      final data = _decodeJsonMap(response.body);
+      final rawItems = data?['data'];
+      if (data == null || data['success'] != true || rawItems is! List<dynamic>) {
+        return const StoreFetchResult(
+          status: InventoryFetchStatus.invalidPayload,
+          items: <StoreItem>[],
+          error: 'Respuesta de inventario inválida desde el servidor.',
+        );
+      }
+
+      final parsedItems = <StoreItem>[];
+      for (final raw in rawItems) {
+        if (raw is Map<String, dynamic>) {
+          parsedItems.add(StoreItem.fromJson(raw));
         }
       }
-    } catch (_) {
-      // Si la red no está disponible, utiliza almacenamiento de contingencia
-    }
 
-    _lastFetchWasOffline = true;
-    return _fallbackItems();
+      return StoreFetchResult(
+        status: InventoryFetchStatus.ok,
+        items: parsedItems,
+      );
+    } catch (_) {
+      return const StoreFetchResult(
+        status: InventoryFetchStatus.networkError,
+        items: <StoreItem>[],
+        error: 'No hay conexión con el servidor API. Verifica tu red e intenta nuevamente.',
+      );
+    }
   }
 
   /// Registra una venta desde la tienda física (requiere Bearer JWT válido)
@@ -153,38 +305,60 @@ class InventoryApiService {
     int units, {
     String? sucursalId,
   }) async {
+    final effectiveBranch = sucursalId ?? _sucursalId;
     try {
       final uri = Uri.parse('$baseUrl/tienda/venta');
-      final response = await http
+      final payload = <String, Object>{
+        'sku_codigo': sku,
+        'unidades': units,
+        if (effectiveBranch != null && effectiveBranch.isNotEmpty) 'sucursal_id': effectiveBranch,
+      };
+      final response = await _client
           .post(
             uri,
             headers: buildHeaders(),
-            body: json.encode({
-              'sku_codigo': sku,
-              'unidades': units,
-              if (sucursalId != null) 'sucursal_id': sucursalId,
-            }),
+            body: json.encode(payload),
           )
           .timeout(requestTimeout);
 
+      final data = _decodeJsonMap(response.body);
       if (response.statusCode == 200) {
-        return const StoreActionResult(success: true);
+        final itemData = data?['data'];
+        int? newStock;
+        if (itemData is Map<String, dynamic> && itemData['stock_actual'] is num) {
+          newStock = (itemData['stock_actual'] as num).toInt();
+        }
+        return StoreActionResult(success: true, updatedStock: newStock);
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      if (response.statusCode == 401) {
+        clearSession();
         return const StoreActionResult(
           success: false,
           requiresAuth: true,
-          message: 'Inicie sesión con perfil de tienda o gerencia para registrar ventas.',
+          message: 'Sesión expirada. Inicia sesión para registrar ventas.',
         );
       }
+      if (response.statusCode == 403) {
+        final msg = (data?['detail'] ??
+                data?['error'] ??
+                'Permisos insuficientes para registrar ventas en esta sucursal.')
+            .toString();
+        return StoreActionResult(
+          success: false,
+          requiresAuth: true,
+          message: msg,
+        );
+      }
+      final errMsg = (data?['detail'] ?? data?['error'] ?? 'No se pudo registrar la venta (HTTP ${response.statusCode}).')
+          .toString();
       return StoreActionResult(
         success: false,
-        message: 'No se pudo registrar la venta (HTTP ${response.statusCode}).',
+        message: errMsg,
       );
     } catch (_) {
       return const StoreActionResult(
         success: false,
-        message: 'Sin conexión al servidor; cambio retenido localmente.',
+        message: 'Sin conexión al servidor. La venta no fue guardada.',
       );
     }
   }
@@ -194,101 +368,59 @@ class InventoryApiService {
     String sku,
     int stockActual, {
     String? sucursalId,
-    String? responsable,
+    String? observacion,
   }) async {
+    final effectiveBranch = sucursalId ?? _sucursalId;
     try {
       final uri = Uri.parse('$baseUrl/tienda/inventario/${Uri.encodeComponent(sku)}');
-      final response = await http
+      final payload = <String, Object>{
+        'stock_actual': stockActual,
+        if (effectiveBranch != null && effectiveBranch.isNotEmpty) 'sucursal_id': effectiveBranch,
+        if (observacion != null && observacion.isNotEmpty) 'observacion': observacion,
+      };
+      final response = await _client
           .patch(
             uri,
             headers: buildHeaders(),
-            body: json.encode({
-              'stock_actual': stockActual,
-              if (sucursalId != null) 'sucursal_id': sucursalId,
-              'responsable': responsable ?? _userName,
-            }),
+            body: json.encode(payload),
           )
           .timeout(requestTimeout);
 
+      final data = _decodeJsonMap(response.body);
       if (response.statusCode == 200) {
-        return const StoreActionResult(success: true);
+        return StoreActionResult(success: true, updatedStock: stockActual);
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      if (response.statusCode == 401) {
+        clearSession();
         return const StoreActionResult(
           success: false,
           requiresAuth: true,
-          message: 'Inicie sesión para confirmar el conteo físico en el servidor.',
+          message: 'Sesión expirada. Inicia sesión para confirmar conteos físicos.',
         );
       }
+      if (response.statusCode == 403) {
+        final msg = (data?['detail'] ??
+                data?['error'] ??
+                'Permisos insuficientes para ajustar stock en esta sucursal.')
+            .toString();
+        return StoreActionResult(
+          success: false,
+          requiresAuth: true,
+          message: msg,
+        );
+      }
+      final errMsg =
+          (data?['detail'] ?? data?['error'] ?? 'Error al confirmar conteo (HTTP ${response.statusCode}).')
+              .toString();
       return StoreActionResult(
         success: false,
-        message: 'Error al confirmar conteo (HTTP ${response.statusCode}).',
+        message: errMsg,
       );
     } catch (_) {
       return const StoreActionResult(
         success: false,
-        message: 'Sin conexión al servidor; conteo guardado localmente.',
+        message: 'Sin conexión al servidor. El conteo no fue guardado.',
       );
     }
-  }
-
-  /// Catálogo local de contingencia en caso de desconexión
-  List<StoreItem> _fallbackItems() {
-    return [
-      StoreItem(
-        sku: 'RUN-001',
-        title: 'Nike Vaporfly 3',
-        variant: 'RUNNING · Reposición 2d',
-        stockActual: 3,
-        stockMinimo: 8,
-        etaReposicion: 'En 2 días hábiles',
-        level: AlertLevel.critical,
-      ),
-      StoreItem(
-        sku: 'RUN-008',
-        title: 'Cortaviento Trail Shield',
-        variant: 'RUNNING · Reposición 2d',
-        stockActual: 6,
-        stockMinimo: 12,
-        etaReposicion: 'En 2 días hábiles',
-        level: AlertLevel.critical,
-      ),
-      StoreItem(
-        sku: 'FUT-023',
-        title: 'Balón Torneo Pro Match N°5',
-        variant: 'FUTBOL · Reposición 3d',
-        stockActual: 12,
-        stockMinimo: 18,
-        etaReposicion: 'En 3 días hábiles',
-        level: AlertLevel.warning,
-      ),
-      StoreItem(
-        sku: 'FIT-012',
-        title: 'Polera Compresión Dry-Fit',
-        variant: 'FITNESS · Reposición 4d',
-        stockActual: 18,
-        stockMinimo: 20,
-        etaReposicion: 'En 4 días hábiles',
-        level: AlertLevel.warning,
-      ),
-      StoreItem(
-        sku: 'FUT-104',
-        title: 'Camiseta Local Oficial 2026',
-        variant: 'FUTBOL · Reposición 3d',
-        stockActual: 45,
-        stockMinimo: 20,
-        etaReposicion: 'En 3 días hábiles',
-        level: AlertLevel.optimal,
-      ),
-      StoreItem(
-        sku: 'RN-013',
-        title: 'Mochila Técnica Trail Running 30 L',
-        variant: 'RUNNING · Excedente en bodega',
-        stockActual: 54,
-        stockMinimo: 10,
-        etaReposicion: 'Sobrestock (sin pedido)',
-        level: AlertLevel.overstock,
-      ),
-    ];
   }
 }

@@ -4,7 +4,9 @@
 **Autores del Proyecto:** Irían López, Matías Muñoz, Gonzalo Rivera / Renato Núñez, Jorge Hormazábal, Joyce Honores  
 **Institución:** Universidad San Sebastián (Santiago, Chile) — Asignaturas: *Formulación y Evaluación de Proyectos (FEP)* y *Taller de Ingeniería de Software*  
 **Fecha:** Noviembre de 2026  
-**Documento:** Informe Técnico de Arquitectura y Evaluación Tecnológica (Versión 1.0)
+**Documento:** Informe Técnico de Arquitectura y Evaluación Tecnológica (Versión 1.0 — Propuesta Inicial y Hoja de Ruta Fase 2)
+
+> **Nota de Contexto:** Este documento recoge la evaluación estratégica inicial de stack y la arquitectura objetivo de escalamiento comercial (Fase 2, >150 sucursales con worker Python y Redis/BullMQ). Para la arquitectura real implementada y desplegada en la versión v1.1 del repositorio, consulte [ARCHITECTURE.md](../ARCHITECTURE.md) y [Memoria_Tecnica_Cierre_SportStockAI.md](./Memoria_Tecnica_Cierre_SportStockAI.md).
 
 ---
 

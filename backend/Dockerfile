@@ -1,5 +1,5 @@
-# Etapa 1: Construcción
-FROM node:20-alpine AS builder
+# Etapa 1: Construccion
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -9,8 +9,8 @@ RUN npm ci
 COPY src ./src
 RUN npm run build
 
-# Etapa 2: Entorno Ligero de Ejecución
-FROM node:20-alpine AS runner
+# Etapa 2: Entorno ligero de ejecucion
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 

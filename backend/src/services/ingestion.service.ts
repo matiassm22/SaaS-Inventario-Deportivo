@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
 import { HttpError, IngestionRow, IngestionRowSchema } from '../types/index.js';
+
+export const MAX_INGESTION_ROWS = 5000;
 
 export interface IngestionResult {
   lotCode: string;
@@ -10,8 +13,14 @@ export interface IngestionResult {
   errors: { row: number; error: string }[];
 }
 
+function generateLotCode(prefix: 'LT' | 'API'): string {
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const uniquePart = crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
+  return `${prefix}-${datePart}-${uniquePart}`;
+}
+
 /**
- * Detecta el delimitador dominante (coma o punto y coma) en la línea de encabezados fuera de comillas.
+ * Detecta el delimitador dominante (coma o punto y coma) en la linea de encabezados fuera de comillas.
  */
 function detectDelimiter(csvText: string): ',' | ';' {
   let inQuotes = false;
@@ -37,9 +46,9 @@ function detectDelimiter(csvText: string): ',' | ';' {
 }
 
 /**
- * Parsea un documento CSV completo conforme a RFC 4180:
- * soporta comillas dobles, comas/punto y coma internos, comillas escapadas ("")
- * y saltos de línea dentro de campos entrecomillados.
+ * Parsea un documento CSV conforme a RFC 4180:
+ * soporta comillas dobles, delimitadores internos, comillas escapadas ("")
+ * y saltos de linea dentro de campos entrecomillados.
  */
 function parseCSVRecords(csvText: string, delimiter: ',' | ';'): string[][] {
   const records: string[][] = [];
@@ -93,7 +102,7 @@ function parseCSVRecords(csvText: string, delimiter: ',' | ';'): string[][] {
 
 export class IngestionService {
   /**
-   * Procesa texto CSV conforme a RFC 4180 (delimitado por comas o punto y coma) y valida con Zod.
+   * Procesa texto CSV conforme a RFC 4180 y valida cada fila con Zod.
    */
   public parseCSV(csvContent: string, sourceName = 'archivo.csv'): IngestionResult {
     const normalized = csvContent.replace(/^\uFEFF/, '');
@@ -104,6 +113,13 @@ export class IngestionService {
       throw new HttpError(
         400,
         'El archivo CSV debe contener una fila de encabezados y al menos una fila de datos.'
+      );
+    }
+
+    if (records.length - 1 > MAX_INGESTION_ROWS) {
+      throw new HttpError(
+        413,
+        `El lote excede el máximo permitido de ${MAX_INGESTION_ROWS} filas por envío.`
       );
     }
 
@@ -137,11 +153,9 @@ export class IngestionService {
       }
     }
 
-    const lotCode = `LT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-
     return {
-      lotCode,
-      source: sourceName,
+      lotCode: generateLotCode('LT'),
+      source: sourceName.slice(0, 200),
       totalRecords: records.length - 1,
       validRecords: validRows.length,
       failedRecords: errors.length,
@@ -154,6 +168,13 @@ export class IngestionService {
    * Procesa lotes JSON directos enviados por la API del ERP.
    */
   public parseJSONBatch(records: unknown[], sourceName = 'API REST ERP'): IngestionResult {
+    if (records.length > MAX_INGESTION_ROWS) {
+      throw new HttpError(
+        413,
+        `El lote JSON excede el máximo permitido de ${MAX_INGESTION_ROWS} registros por envío.`
+      );
+    }
+
     const validRows: IngestionRow[] = [];
     const errors: { row: number; error: string }[] = [];
 
@@ -169,11 +190,9 @@ export class IngestionService {
       }
     });
 
-    const lotCode = `API-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-
     return {
-      lotCode,
-      source: sourceName,
+      lotCode: generateLotCode('API'),
+      source: sourceName.slice(0, 200),
       totalRecords: records.length,
       validRecords: validRows.length,
       failedRecords: errors.length,

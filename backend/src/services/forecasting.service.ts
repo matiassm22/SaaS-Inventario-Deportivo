@@ -25,7 +25,7 @@ export interface SKUForecastSummary {
 }
 
 export class ForecastingService {
-  // Factores estacionales específicos para Retail Deportivo en Chile (según documentos FEP y TIS)
+  // Factores estacionales especificos para Retail Deportivo en Chile
   private seasonalFactors: Record<Disciplina, { factor: number; evento: string }> = {
     RUNNING: { factor: 1.35, evento: 'Maratón de Santiago y temporada de calle' },
     FUTBOL: { factor: 1.185, evento: 'Torneo Nacional y Fecha FIFA' },
@@ -36,8 +36,8 @@ export class ForecastingService {
   };
 
   /**
-   * Ejecuta el suavizamiento exponencial simple y aplica factores estacionales deterministas.
-   * Cumple con RNF-02: Latencia < 3.0s para lotes de 500 SKUs.
+   * Ejecuta suavizamiento exponencial simple (alpha = 0.35) y aplica factores estacionales.
+   * Cumple con RNF-02: latencia < 3.0s para lotes de 500 SKUs.
    */
   public calculateSKUForecast(params: {
     skuCodigo: string;
@@ -47,7 +47,7 @@ export class ForecastingService {
     leadTimeDias: number;
     stockActual: number;
     stockTransito?: number;
-    ventasHistoricasSemanales: number[]; // Array de unidades vendidas en las últimas semanas
+    ventasHistoricasSemanales: number[];
     horizonteSemanas?: number;
     factorEstacionalOverride?: number;
   }): SKUForecastSummary {
@@ -70,17 +70,16 @@ export class ForecastingService {
         ? Math.min(3, Math.max(0.5, factorEstacionalOverride))
         : seasonData.factor;
 
-    // 1. Suavizamiento exponencial (Alpha = 0.35)
+    // 1. Suavizamiento exponencial simple (Alpha = 0.35)
     const alpha = 0.35;
-    let baselineDemand = ventasHistoricasSemanales.length > 0
-      ? ventasHistoricasSemanales[0]
-      : 15;
+    let baselineDemand =
+      ventasHistoricasSemanales.length > 0 ? ventasHistoricasSemanales[0] : 15;
 
     for (let i = 1; i < ventasHistoricasSemanales.length; i++) {
       baselineDemand = alpha * ventasHistoricasSemanales[i] + (1 - alpha) * baselineDemand;
     }
 
-    // 2. Generar proyección para cada semana del horizonte (2 a 8 semanas)
+    // 2. Proyeccion semanal para el horizonte (2 a 8 semanas)
     const curvaSemanal: ForecastPoint[] = [];
     let demandaAcumulada = 0;
     const today = new Date();
@@ -89,7 +88,6 @@ export class ForecastingService {
       const fechaSemana = new Date(today);
       fechaSemana.setDate(today.getDate() + sem * 7);
 
-      // Incremento dinámico de estacionalidad
       const progresoEstacional = 1 + (factor - 1) * Math.min(1, sem / 4);
       const proyectada = Math.round(baselineDemand * progresoEstacional);
       const margenError = Math.round(proyectada * 0.12);
@@ -106,16 +104,18 @@ export class ForecastingService {
       demandaAcumulada += proyectada;
     }
 
-    // 3. Cálculo de Stock de Seguridad y Reposición Sugerida
-    // Lead time normalizado en semanas (dias / 7)
+    // 3. Stock de seguridad y reposicion sugerida (Z = 1.65 para 95% de nivel de servicio)
     const leadTimeSemanas = Math.max(0.5, leadTimeDias / 7);
-    const demandaDuranteLeadTime = Math.round((curvaSemanal[0]?.demandaEstimada || baselineDemand) * leadTimeSemanas);
+    const demandaDuranteLeadTime = Math.round(
+      (curvaSemanal[0]?.demandaEstimada || baselineDemand) * leadTimeSemanas
+    );
 
-    // Stock de seguridad proporcional a variabilidad (Z=1.65 para 95% nivel de servicio)
-    const varianzaAproximada = Math.sqrt(baselineDemand);
-    const stockSeguridad = Math.max(3, Math.round(1.65 * varianzaAproximada * Math.sqrt(leadTimeSemanas)));
+    const desviacionAproximada = Math.sqrt(Math.max(0, baselineDemand));
+    const stockSeguridad = Math.max(
+      3,
+      Math.round(1.65 * desviacionAproximada * Math.sqrt(leadTimeSemanas))
+    );
 
-    // Fórmula: max(0, Demanda en Lead Time + Stock Seguridad - Stock Actual - Stock en Tránsito)
     const cantidadSugerida = Math.max(
       0,
       demandaDuranteLeadTime + stockSeguridad - stockActual - stockTransito

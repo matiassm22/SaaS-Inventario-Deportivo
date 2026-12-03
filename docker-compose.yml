@@ -1,69 +1,58 @@
-version: '3.8'
-
 services:
-  # 1. Base de Datos Relacional PostgreSQL 15 con inicialización automática
+  # 1. Base de Datos Relacional PostgreSQL 16 (solo accesible localmente en 127.0.0.1)
   postgres:
-    image: postgres:15-alpine
+    image: postgres:16-alpine
     container_name: sportstock-postgres
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD antes de iniciar}
       POSTGRES_DB: sportstock_db
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./supabase/local/00_supabase_roles.sql:/docker-entrypoint-initdb.d/00_supabase_roles.sql:ro
       - ./supabase/migrations/20261122000001_create_schema.sql:/docker-entrypoint-initdb.d/01_create_schema.sql:ro
       - ./supabase/migrations/20261122000002_rls_and_security.sql:/docker-entrypoint-initdb.d/02_rls_and_security.sql:ro
       - ./supabase/migrations/20261122000003_seed_data.sql:/docker-entrypoint-initdb.d/03_seed_data.sql:ro
       - ./supabase/migrations/20261202000004_harden_rls_and_employee_audit.sql:/docker-entrypoint-initdb.d/04_harden_rls_and_employee_audit.sql:ro
       - ./supabase/migrations/20261202000005_supabase_advisors_hardening.sql:/docker-entrypoint-initdb.d/05_supabase_advisors_hardening.sql:ro
+      - ./supabase/migrations/20261202000006_fuente_unica_y_endurecimiento.sql:/docker-entrypoint-initdb.d/06_fuente_unica_y_endurecimiento.sql:ro
 
-  # 2. Cola de Tareas Asíncronas Redis
-  redis:
-    image: redis:7-alpine
-    container_name: sportstock-redis
-    restart: always
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-
-  # 3. Backend API REST (Node.js + TypeScript)
+  # 2. Backend API REST (Node.js 22 LTS + TypeScript)
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: sportstock-backend
-    restart: always
+    restart: unless-stopped
     environment:
       PORT: 3000
       NODE_ENV: production
       DEFAULT_CADENA_ID: ${DEFAULT_CADENA_ID:-11111111-1111-1111-1111-111111111111}
-      JWT_SECRET: ${JWT_SECRET:-sportstock-local-docker-jwt-secret-change-in-prod}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,http://localhost:5173,https://sportstock-frontend.onrender.com,https://sportstock-ai.vercel.app}
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET de al menos 32 caracteres antes de iniciar}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,http://localhost:5173,https://sportstock-frontend.onrender.com,https://sportstock-ai-drab.vercel.app}
+      ALLOW_PUBLIC_DEMO_READ: ${ALLOW_PUBLIC_DEMO_READ:-true}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - postgres
-      - redis
 
-  # 4. Frontend Dashboard (React 19 + Vite + Nginx)
+  # 3. Frontend Dashboard (React 19 + Vite + Nginx)
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: sportstock-frontend
-    restart: always
+    restart: unless-stopped
     ports:
-      - "80:80"
+      - "127.0.0.1:8080:80"
     depends_on:
       - backend
 
 volumes:
   postgres_data:
-  redis_data:

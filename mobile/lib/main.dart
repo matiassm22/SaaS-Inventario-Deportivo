@@ -1,14 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/constants/app_colors.dart';
+import 'core/theme/theme_controller.dart';
 import 'features/inventory/presentation/screens/store_home_screen.dart';
-
-final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
-
-void toggleAppThemeMode(BuildContext context) {
-  final isCurrentlyDark = Theme.of(context).brightness == Brightness.dark;
-  appThemeMode.value = isCurrentlyDark ? ThemeMode.light : ThemeMode.dark;
-}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

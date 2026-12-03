@@ -1,7 +1,7 @@
 import { getErrorMessage, IngestionRow } from '../types/index.js';
 import { db } from './db.service.js';
 
-export type JobStatus = 'PENDIENTE' | 'EN_PROCESO' | 'COMPLETADO' | 'FALLIDO';
+export type JobStatus = 'PENDIENTE' | 'EN_PROCESO' | 'COMPLETADO' | 'PARCIAL' | 'FALLIDO';
 
 export interface BackgroundJob {
   id: string;
@@ -17,8 +17,9 @@ export interface BackgroundJob {
 }
 
 /**
- * Servicio de Colas y Cómputo Asíncrono (Regla 2 de PROJECT_RULES).
- * Garantiza cero bloqueos al Event Loop delegando lotes pesados a segundo plano.
+ * Servicio de Colas y Computo Asincrono.
+ * En modo SUPABASE_POSTGRESQL persiste el estado del trabajo en lotes_ingesta
+ * para sobrevivir reinicios de instancia.
  */
 export class QueueService {
   private static readonly MAX_RETAINED_JOBS = 200;
@@ -39,15 +40,13 @@ export class QueueService {
     }
   }
 
-  /**
-   * Encola un lote de ingesta masiva sin bloquear el hilo principal de la API.
-   */
   public async enqueueIngestionJob(
     cadenaId: string,
     lotCode: string,
     source: string,
     rows: IngestionRow[],
-    errors: { row: number; error: string }[] = []
+    errors: { row: number; error: string }[] = [],
+    actor?: { nombre: string; rol: string }
   ): Promise<BackgroundJob> {
     const job: BackgroundJob = {
       id: lotCode,
@@ -63,19 +62,39 @@ export class QueueService {
     this.pruneExpiredJobs();
     this.jobs.set(job.id, job);
 
+    if (db.isSupabaseActive()) {
+      await db.registerPendingIngestionLot(cadenaId, lotCode, source, rows.length + errors.length);
+    }
+
     setImmediate(async () => {
       try {
         job.estado = 'EN_PROCESO';
-        job.progreso = 25;
+        job.progreso = 15;
 
-        await db.saveIngestionBatch(cadenaId, lotCode, source, rows, errors);
+        const batchRes = await db.saveIngestionBatch(cadenaId, lotCode, source, rows, errors);
 
-        job.registrosProcesados = rows.length;
+        job.registrosProcesados = batchRes.processed;
         job.progreso = 100;
-        job.estado = 'COMPLETADO';
+        job.estado =
+          batchRes.estado === 'FALLIDO'
+            ? 'FALLIDO'
+            : batchRes.estado === 'VALIDADO_CON_ALERTAS'
+            ? 'PARCIAL'
+            : 'COMPLETADO';
         job.finalizadoEn = new Date().toISOString();
+
+        await db.addEmployeeAuditLog(cadenaId, {
+          empleado: actor?.nombre || 'Sistema Ingesta',
+          rol: actor?.rol || 'ADMIN_TI',
+          tipo_gestion: 'Ingesta Masiva Asíncrona',
+          sucursal: 'Central',
+          terminal: source,
+          detalle: `Lote asíncrono ${lotCode}: ${batchRes.processed} filas persistidas, ${batchRes.failed} con error.`,
+          estado: batchRes.estado === 'FALLIDO' ? 'RECHAZADO' : batchRes.failed > 0 ? 'AUDITADO' : 'EXITOSO',
+        });
       } catch (err: unknown) {
         job.estado = 'FALLIDO';
+        job.progreso = 100;
         job.error = getErrorMessage(err, 'Error en procesamiento asíncrono');
         job.finalizadoEn = new Date().toISOString();
       }
@@ -84,16 +103,20 @@ export class QueueService {
     return job;
   }
 
-  public getJob(jobId: string, cadenaId?: string): BackgroundJob | undefined {
-    const job = this.jobs.get(jobId);
-    if (!job) return undefined;
-    if (cadenaId && job.cadena_id !== cadenaId) return undefined;
-    return job;
-  }
+  public async getJob(jobId: string, cadenaId: string): Promise<BackgroundJob | undefined> {
+    const memJob = this.jobs.get(jobId);
+    if (memJob) {
+      return memJob.cadena_id === cadenaId ? memJob : undefined;
+    }
 
-  public getAllJobs(cadenaId?: string): BackgroundJob[] {
-    const all = Array.from(this.jobs.values());
-    return cadenaId ? all.filter((j) => j.cadena_id === cadenaId) : all;
+    if (db.isSupabaseActive()) {
+      const persisted = await db.getPersistedJobStatus(jobId, cadenaId);
+      if (persisted) {
+        return persisted;
+      }
+    }
+
+    return undefined;
   }
 }
 

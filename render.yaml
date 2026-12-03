@@ -5,14 +5,20 @@ services:
     env: node
     rootDir: backend
     plan: free
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: npm ci && npm run build
     startCommand: npm run start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
       - key: DEFAULT_CADENA_ID
         value: 11111111-1111-1111-1111-111111111111
+      - key: ALLOWED_ORIGINS
+        value: https://sportstock-frontend.onrender.com,https://sportstock-ai-drab.vercel.app
+      - key: ALLOW_PUBLIC_DEMO_READ
+        value: "true"
       - key: JWT_SECRET
         generateValue: true
       - key: SUPABASE_URL
@@ -22,17 +28,38 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
 
-  # 2. Frontend Dashboard en Render (Sitio Estático)
+  # 2. Frontend Dashboard en Render (Sitio Estatico)
   - type: web
     name: sportstock-frontend
     env: static
     rootDir: frontend
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: npm ci && npm run build
     staticPublishPath: dist
+    headers:
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000; includeSubDomains
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=()
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https://sportstock-backend.onrender.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
     envVars:
+      - key: NODE_VERSION
+        value: "22"
       - key: VITE_API_URL
         value: https://sportstock-backend.onrender.com/api/v1

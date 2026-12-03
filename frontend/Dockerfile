@@ -1,12 +1,11 @@
-# Etapa 1: Compilación de Vite
-FROM node:20-alpine AS builder
+# Etapa 1: Compilacion de Vite con Node 22 LTS
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
 COPY package*.json tsconfig*.json vite.config.ts index.html ./
 RUN npm ci
 
-COPY .figma ./.figma
 COPY src ./src
 COPY public ./public
 

@@ -35,7 +35,15 @@ export type IconName =
   | 'users'
   | 'x'
 
-export function Icon({ name, size = 18, className = '' }: { name: IconName; size?: number; className?: string }) {
+export function Icon({
+  name,
+  size = 18,
+  className = '',
+}: {
+  name: IconName
+  size?: number
+  className?: string
+}) {
   const paths: Record<IconName, ReactNode> = {
     activity: <><path d="M3 12h4l2.5-7 4 14 2.5-7h5" /></>,
     alert: <><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2Z" /><path d="M12 9v4M12 17h.01" /></>,
@@ -74,6 +82,8 @@ export function Icon({ name, size = 18, className = '' }: { name: IconName; size
 
   return (
     <svg
+      aria-hidden="true"
+      focusable="false"
       className={className}
       width={size}
       height={size}
@@ -92,7 +102,7 @@ export function Icon({ name, size = 18, className = '' }: { name: IconName; size
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <div className="logo-mark">
+      <div className="logo-mark" aria-hidden="true">
         <span />
         <span />
         <span />
@@ -100,7 +110,7 @@ export function Logo({ compact = false }: { compact?: boolean }) {
       {!compact && (
         <div className="font-semibold tracking-[-.04em] text-slate-900 dark:text-white text-[17px] flex items-center gap-1.5">
           <span>SportStock</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-400 font-normal dark:border-emerald-500/20">
+          <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 font-normal dark:border-emerald-500/20">
             AI
           </span>
         </div>

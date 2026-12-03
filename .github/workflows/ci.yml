@@ -6,95 +6,176 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verificacion-frontend:
-    name: Tipos y Build de Producción — Frontend Web
+    name: Tipos, Lint, Pruebas y Build — Frontend Web
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Configurar Node.js
-        uses: actions/setup-node@v4
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
       - name: Instalar dependencias
-        run: |
-          cd frontend
-          npm ci --no-audit
+        working-directory: frontend
+        run: npm ci --no-audit
 
       - name: Validar tipos de TypeScript
-        run: |
-          cd frontend
-          npm run typecheck
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Ejecutar ESLint estricto
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Ejecutar pruebas unitarias (Vitest)
+        working-directory: frontend
+        run: npm test
 
       - name: Compilar bundle de producción (Vite)
-        run: |
-          cd frontend
-          npm run build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Auditar vulnerabilidades de producción
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
 
   verificacion-backend:
     name: Lint, Compilación y Suite QA — Backend API
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Configurar Node.js
-        uses: actions/setup-node@v4
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: 'backend/package-lock.json'
 
       - name: Instalar dependencias
-        run: |
-          cd backend
-          npm ci --no-audit
+        working-directory: backend
+        run: npm ci --no-audit
 
       - name: Verificación estricta de tipos (lint)
-        run: |
-          cd backend
-          npm run lint
+        working-directory: backend
+        run: npm run lint
 
       - name: Compilar TypeScript
-        run: |
-          cd backend
-          npm run build
+        working-directory: backend
+        run: npm run build
 
       - name: Ejecutar suite completa de pruebas unitarias, seguridad QA y RNF-02
-        run: |
-          cd backend
-          npm test
+        working-directory: backend
+        run: npm test
 
-  verificacion-mobile:
-    name: Análisis Estático y Pruebas Unitarias — App Móvil Flutter
+      - name: Auditar vulnerabilidades de producción
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=high
+
+  verificacion-sql-migraciones:
+    name: Migraciones SQL, RLS y Semilla — PostgreSQL 16
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: sportstock_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Configurar Flutter
+      - name: Aplicar roles locales y migraciones 01..06
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d sportstock_ci -v ON_ERROR_STOP=1 -f supabase/local/00_supabase_roles.sql
+          for f in supabase/migrations/*.sql; do
+            echo "Aplicando $f ..."
+            psql -h 127.0.0.1 -U postgres -d sportstock_ci -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Verificar invariantes de seguridad RLS, privilegios y catálogo
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          RLS_OK=$(psql -h 127.0.0.1 -U postgres -d sportstock_ci -tAc "SELECT bool_and(c.relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');")
+          ANON_PRIVS=$(psql -h 127.0.0.1 -U postgres -d sportstock_ci -tAc "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_table_privilege('anon', c.oid, 'SELECT');")
+          SKU_COUNT=$(psql -h 127.0.0.1 -U postgres -d sportstock_ci -tAc "SELECT COUNT(*) FROM public.productos_sku;")
+          SALES_COUNT=$(psql -h 127.0.0.1 -U postgres -d sportstock_ci -tAc "SELECT COUNT(*) FROM public.ventas_historicas;")
+          echo "RLS_OK=$RLS_OK ANON_PRIVS=$ANON_PRIVS SKU_COUNT=$SKU_COUNT SALES_COUNT=$SALES_COUNT"
+          test "$RLS_OK" = "t"
+          test "$ANON_PRIVS" = "0"
+          test "$SKU_COUNT" -ge 36
+          test "$SALES_COUNT" -ge 288
+
+  verificacion-mobile:
+    name: Análisis Estático, Pruebas y APK — App Móvil Flutter
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v5
+
+      - name: Configurar Flutter estable
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.x'
           channel: 'stable'
           cache: true
 
       - name: Instalar dependencias de Flutter
-        run: |
-          cd mobile
-          flutter pub get
+        working-directory: mobile
+        run: flutter pub get
 
       - name: Ejecutar análisis estático estricto
-        run: |
-          cd mobile
-          flutter analyze --no-fatal-infos
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
 
       - name: Ejecutar pruebas unitarias Flutter
+        working-directory: mobile
+        run: flutter test
+
+      - name: Generar plataforma Android y validar compilación APK debug
+        working-directory: mobile
         run: |
-          cd mobile
-          flutter test
+          flutter create --platforms=android --org cl.sportstock .
+          flutter build apk --debug
+
+  verificacion-docker:
+    name: Construcción de Imágenes Docker — Backend y Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v5
+
+      - name: Construir imagen Docker de Backend
+        run: docker build -t sportstock-backend:ci backend
+
+      - name: Construir imagen Docker de Frontend
+        run: docker build -t sportstock-frontend:ci frontend

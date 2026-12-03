@@ -37,12 +37,42 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     }
   }
 
+  Widget _buildCameraError(BuildContext context, MobileScannerException error, Widget? child) {
+    final String message = error.errorCode == MobileScannerErrorCode.permissionDenied
+        ? 'Permiso de cámara denegado. Habilita el acceso a la cámara en los ajustes del dispositivo.'
+        : 'No fue posible iniciar la cámara del dispositivo (${error.errorCode.name}).';
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.videocam_off_outlined, color: AppColors.warningAmber, size: 48),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Volver al inventario'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
         elevation: 0,
         title: const Text(
           'Escanear Código de SKU',
@@ -50,10 +80,12 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Alternar linterna',
             icon: const Icon(Icons.flash_on, color: Colors.white),
             onPressed: () => _controller.toggleTorch(),
           ),
           IconButton(
+            tooltip: 'Cambiar cámara',
             icon: const Icon(Icons.cameraswitch, color: Colors.white),
             onPressed: () => _controller.switchCamera(),
           ),
@@ -65,10 +97,10 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           MobileScanner(
             controller: _controller,
             onDetect: _onDetect,
+            errorBuilder: _buildCameraError,
           ),
-          // Marco visor de escaneo
           Container(
-            decoration: ShapeDecoration(
+            decoration: const ShapeDecoration(
               shape: _ScannerOverlayShape(
                 borderColor: AppColors.optimalGreen,
                 borderRadius: 12,
@@ -83,7 +115,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.black.withOpacity(0.7),
+                color: const Color(0xB3000000),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: const Text(
@@ -151,7 +183,6 @@ class _ScannerOverlayShape extends ShapeBorder {
     final double left = (rect.width - cutOutSize) / 2;
     final double top = (rect.height - cutOutSize) / 2;
 
-    // Esquinas
     canvas.drawLine(Offset(left, top + borderLength), Offset(left, top), borderPaint);
     canvas.drawLine(Offset(left, top), Offset(left + borderLength, top), borderPaint);
 
@@ -161,8 +192,16 @@ class _ScannerOverlayShape extends ShapeBorder {
     canvas.drawLine(Offset(left, top + cutOutSize - borderLength), Offset(left, top + cutOutSize), borderPaint);
     canvas.drawLine(Offset(left, top + cutOutSize), Offset(left + borderLength, top + cutOutSize), borderPaint);
 
-    canvas.drawLine(Offset(left + cutOutSize - borderLength, top + cutOutSize), Offset(left + cutOutSize, top + cutOutSize), borderPaint);
-    canvas.drawLine(Offset(left + cutOutSize, top + cutOutSize), Offset(left + cutOutSize, top + cutOutSize - borderLength), borderPaint);
+    canvas.drawLine(
+      Offset(left + cutOutSize - borderLength, top + cutOutSize),
+      Offset(left + cutOutSize, top + cutOutSize),
+      borderPaint,
+    );
+    canvas.drawLine(
+      Offset(left + cutOutSize, top + cutOutSize),
+      Offset(left + cutOutSize, top + cutOutSize - borderLength),
+      borderPaint,
+    );
   }
 
   @override

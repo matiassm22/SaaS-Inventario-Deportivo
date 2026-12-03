@@ -1,23 +1,40 @@
+import { decodeJwtPayload, isTokenActive } from '../utils/jwt'
+
 function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location.hostname.includes('onrender.com')) {
     return 'https://sportstock-backend.onrender.com/api/v1'
   }
 
   const envUrl = import.meta.env.VITE_API_URL
-  if (!envUrl || envUrl === 'sportstock-backend' || (envUrl.includes('sportstock-backend') && !envUrl.includes('.onrender.com'))) {
-    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+  if (
+    !envUrl ||
+    envUrl === 'sportstock-backend' ||
+    (envUrl.includes('sportstock-backend') && !envUrl.includes('.onrender.com'))
+  ) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1'
+    ) {
       return 'https://sportstock-backend.onrender.com/api/v1'
     }
     return 'http://localhost:3000/api/v1'
   }
 
-  const formatted = envUrl.startsWith('http://') || envUrl.startsWith('https://') ? envUrl : `https://${envUrl}`
-  return formatted.replace(/\/+$/, '').endsWith('/api/v1') ? formatted.replace(/\/+$/, '') : `${formatted.replace(/\/+$/, '')}/api/v1`
+  const formatted =
+    envUrl.startsWith('http://') || envUrl.startsWith('https://') ? envUrl : `https://${envUrl}`
+  const clean = formatted.replace(/\/+$/, '')
+  return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`
 }
 
 const API_BASE_URL = resolveApiBaseUrl()
+const TOKEN_KEY = 'sportstock_auth_token'
+const USER_KEY = 'sportstock_auth_user'
+const LOGIN_TIMEOUT_MS = 60_000
+const GET_TIMEOUT_MS = 20_000
 
 export type UserRole = 'GERENTE_OPERACIONES' | 'ENCARGADO_TIENDA' | 'ADMIN_TI'
+export type PersistenceMode = 'SUPABASE_POSTGRESQL' | 'MEMORIA_DEMO'
 
 export interface AuthUser {
   id: string
@@ -31,7 +48,9 @@ export interface AuthUser {
 
 export interface DashboardResponse {
   cadena_id?: string
-  persistencia?: string
+  persistencia?: PersistenceMode
+  sucursales_count?: number
+  skus_total?: number
   kpis: {
     skus_quiebre_critico: number
     skus_sobrestock?: number
@@ -40,6 +59,7 @@ export interface DashboardResponse {
     monto_reposicion_estimado: string
     nivel_servicio_red: string
     meta_nivel_servicio: string
+    confianza_modelo?: string | null
   }
   curva_proyeccion?: Array<{
     semana: number
@@ -70,6 +90,10 @@ export interface DashboardResponse {
     optimos: number
     sobrestock?: number
   }
+  insight?: {
+    titulo: string
+    mensaje: string
+  }
 }
 
 export interface BatchRowError {
@@ -80,57 +104,69 @@ export interface BatchRowError {
 export interface ApiActionResult<T = unknown> {
   ok: boolean
   offline?: boolean
+  unauthorized?: boolean
   status?: number
   data?: T
   error?: string
 }
 
-function isValidJwtFormat(token: string | null): boolean {
-  return Boolean(token && token.split('.').length === 3)
+function getSessionStorageSafe(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null
+  } catch {
+    return null
+  }
 }
 
-let currentToken: string | null =
-  typeof window !== 'undefined' && isValidJwtFormat(localStorage.getItem('sportstock_auth_token'))
-    ? localStorage.getItem('sportstock_auth_token')
-    : null
+function readStoredToken(): string | null {
+  const storage = getSessionStorageSafe()
+  const raw = storage?.getItem(TOKEN_KEY) ?? null
+  if (!raw || !isTokenActive(raw)) {
+    storage?.removeItem(TOKEN_KEY)
+    return null
+  }
+  return raw
+}
 
-let offlinePendingEmail: string | null =
-  typeof window !== 'undefined' ? localStorage.getItem('sportstock_offline_email') : null
+let currentToken: string | null = readStoredToken()
 
 function getHeaders(customHeaders: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = { ...customHeaders }
-  if (currentToken && isValidJwtFormat(currentToken)) {
+  if (currentToken && isTokenActive(currentToken)) {
     headers['Authorization'] = `Bearer ${currentToken}`
+  } else if (currentToken) {
+    currentToken = null
+    getSessionStorageSafe()?.removeItem(TOKEN_KEY)
   }
   return headers
 }
 
-const ENABLE_DEMO_ACCESS = import.meta.env.VITE_ENABLE_DEMO_ACCESS !== 'false'
+function mergeSignal(external?: AbortSignal, timeoutMs = GET_TIMEOUT_MS): {
+  signal: AbortSignal
+  cleanup: () => void
+} {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort()
+  external?.addEventListener('abort', onAbort, { once: true })
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer)
+      external?.removeEventListener('abort', onAbort)
+    },
+  }
+}
 
-async function ensureServerToken(): Promise<void> {
-  if (!ENABLE_DEMO_ACCESS) return
-  if (currentToken && isValidJwtFormat(currentToken)) return
-  if (!offlinePendingEmail) return
+async function parseJsonSafe(res: Response): Promise<{ ok: boolean; body: Record<string, unknown> }> {
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(`${API_BASE_URL}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: offlinePendingEmail, password: 'Password123!' }),
-      signal: controller.signal,
-    })
-    clearTimeout(timeoutId)
-    const data = await res.json().catch(() => ({}))
-    if (res.ok && data.success && data.token && data.user) {
-      currentToken = data.token
-      offlinePendingEmail = null
-      localStorage.setItem('sportstock_auth_token', data.token)
-      localStorage.setItem('sportstock_auth_user', JSON.stringify(data.user))
-      localStorage.removeItem('sportstock_offline_email')
+    const parsed = await res.json()
+    return {
+      ok: true,
+      body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
     }
   } catch {
-    // Servidor aún en modo offline
+    return { ok: false, body: {} }
   }
 }
 
@@ -139,131 +175,171 @@ export const api = {
     return API_BASE_URL
   },
 
-  async checkHealth(): Promise<{ online: boolean; url: string; latencyMs?: number }> {
+  hasActiveToken(): boolean {
+    if (!currentToken) return false
+    if (!isTokenActive(currentToken)) {
+      this.logout()
+      return false
+    }
+    return true
+  },
+
+  getActiveTokenTenantId(): string | null {
+    if (!currentToken || !isTokenActive(currentToken)) return null
+    return decodeJwtPayload(currentToken)?.cadena_id ?? null
+  },
+
+  async checkHealth(
+    signal?: AbortSignal,
+    timeoutMs = 10_000
+  ): Promise<{
+    online: boolean
+    url: string
+    latencyMs?: number
+    persistencia?: PersistenceMode
+  }> {
     const healthUrl = API_BASE_URL.replace(/\/api\/v1$/, '/health')
     const start = performance.now()
+    const { signal: merged, cleanup } = mergeSignal(signal, timeoutMs)
     try {
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 3500)
-      const res = await fetch(healthUrl, { signal: controller.signal })
-      clearTimeout(timeoutId)
+      const res = await fetch(healthUrl, { signal: merged })
+      cleanup()
+      const parsed = await parseJsonSafe(res)
+      const mode =
+        parsed.body.persistencia === 'SUPABASE_POSTGRESQL' || parsed.body.persistencia === 'MEMORIA_DEMO'
+          ? parsed.body.persistencia
+          : undefined
       return {
         online: res.ok,
         url: healthUrl,
         latencyMs: Math.round(performance.now() - start),
+        persistencia: mode,
       }
     } catch {
+      cleanup()
       return { online: false, url: healthUrl }
     }
   },
 
+  /**
+   * Despierta el servicio gratuito de Render con reintentos progresivos hasta ~60 segundos.
+   */
+  async wakeServer(
+    signal?: AbortSignal,
+    onProgress?: (attempt: number) => void
+  ): Promise<{ online: boolean; persistencia?: PersistenceMode }> {
+    const delays = [0, 3000, 5000, 8000, 12000]
+    for (let i = 0; i < delays.length; i++) {
+      if (signal?.aborted) return { online: false }
+      if (delays[i] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delays[i]))
+      }
+      if (signal?.aborted) return { online: false }
+      onProgress?.(i + 1)
+      const health = await this.checkHealth(signal, 12_000)
+      if (health.online) {
+        return { online: true, persistencia: health.persistencia }
+      }
+    }
+    return { online: false }
+  },
+
   getStoredUser(): AuthUser | null {
+    const storage = getSessionStorageSafe()
+    if (!storage) return null
+    const tok = storage.getItem(TOKEN_KEY)
+    if (!tok || !isTokenActive(tok)) {
+      storage.removeItem(TOKEN_KEY)
+      storage.removeItem(USER_KEY)
+      currentToken = null
+      return null
+    }
     try {
-      const raw = localStorage.getItem('sportstock_auth_user')
+      const raw = storage.getItem(USER_KEY)
       if (!raw) return null
-      const parsed = JSON.parse(raw)
-      if (parsed.rol === 'JEFE_TIENDA') parsed.rol = 'ENCARGADO_TIENDA'
-      if (parsed.rol === 'AUDITOR') parsed.rol = 'ADMIN_TI'
+      const parsed = JSON.parse(raw) as AuthUser
+      if (
+        parsed.rol !== 'GERENTE_OPERACIONES' &&
+        parsed.rol !== 'ENCARGADO_TIENDA' &&
+        parsed.rol !== 'ADMIN_TI'
+      ) {
+        return null
+      }
       return parsed
     } catch {
       return null
     }
   },
 
-  setSession(token: string | null, user: AuthUser | null, offlineEmail: string | null = null) {
-    currentToken = isValidJwtFormat(token) ? token : null
-    offlinePendingEmail = offlineEmail
-    if (user) {
-      localStorage.setItem('sportstock_auth_user', JSON.stringify(user))
-      if (currentToken) {
-        localStorage.setItem('sportstock_auth_token', currentToken)
-        localStorage.removeItem('sportstock_offline_email')
+  setSession(token: string | null, user: AuthUser | null) {
+    const storage = getSessionStorageSafe()
+    currentToken = token && isTokenActive(token) ? token : null
+    if (storage) {
+      if (user && currentToken) {
+        storage.setItem(TOKEN_KEY, currentToken)
+        storage.setItem(USER_KEY, JSON.stringify(user))
       } else {
-        localStorage.removeItem('sportstock_auth_token')
-        if (offlineEmail) localStorage.setItem('sportstock_offline_email', offlineEmail)
+        storage.removeItem(TOKEN_KEY)
+        storage.removeItem(USER_KEY)
       }
-    } else {
-      localStorage.removeItem('sportstock_auth_token')
-      localStorage.removeItem('sportstock_auth_user')
+    }
+    // Limpiar claves antiguas de localStorage de versiones anteriores
+    try {
+      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(USER_KEY)
       localStorage.removeItem('sportstock_offline_email')
+    } catch {
+      // Ignorar si localStorage no esta disponible
     }
   },
 
-  async login(email: string, password: string): Promise<{ success: boolean; user?: AuthUser; token?: string; error?: string }> {
+  async login(
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; user?: AuthUser; token?: string; error?: string; offline?: boolean }> {
     const normalizedEmail = email.trim().toLowerCase()
-
-    const KNOWN_DEMO_USERS: Record<string, AuthUser> = {
-      'gerente@marathonsports.cl': {
-        id: 'u-101',
-        email: 'gerente@marathonsports.cl',
-        nombre: 'Gerencia de Operaciones',
-        rol: 'GERENTE_OPERACIONES',
-        cadena_id: '11111111-1111-1111-1111-111111111111',
-        cadena_nombre: 'Marathon Sports Chile',
-      },
-      'tienda@marathonsports.cl': {
-        id: 'u-102',
-        email: 'tienda@marathonsports.cl',
-        nombre: 'Encargado Tienda Costanera',
-        rol: 'ENCARGADO_TIENDA',
-        cadena_id: '11111111-1111-1111-1111-111111111111',
-        cadena_nombre: 'Marathon Sports Chile',
-        sucursal_id: 'SUC-01',
-      },
-      'admin@marathonsports.cl': {
-        id: 'u-103',
-        email: 'admin@marathonsports.cl',
-        nombre: 'Administrador TI / Datos',
-        rol: 'ADMIN_TI',
-        cadena_id: '11111111-1111-1111-1111-111111111111',
-        cadena_nombre: 'Marathon Sports Chile',
-      },
-      'auditor@marathonsports.cl': {
-        id: 'u-103',
-        email: 'auditor@marathonsports.cl',
-        nombre: 'Administrador TI / Datos',
-        rol: 'ADMIN_TI',
-        cadena_id: '11111111-1111-1111-1111-111111111111',
-        cadena_nombre: 'Marathon Sports Chile',
-      },
-      'gerente@sparta.cl': {
-        id: 'u-201',
-        email: 'gerente@sparta.cl',
-        nombre: 'Gerencia Sparta',
-        rol: 'GERENTE_OPERACIONES',
-        cadena_id: '11111111-1111-1111-1111-111111111112',
-        cadena_nombre: 'Sparta Deportes',
-      },
-    }
+    const { signal, cleanup } = mergeSignal(undefined, LOGIN_TIMEOUT_MS)
 
     try {
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 15000)
-
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, password }),
-        signal: controller.signal,
+        signal,
       })
-      clearTimeout(timeoutId)
+      cleanup()
 
-      const data = await res.json()
-      if (res.ok && data.success && data.token && data.user) {
-        this.setSession(data.token, data.user, null)
-        return { success: true, user: data.user, token: data.token }
+      const parsed = await parseJsonSafe(res)
+      if (!parsed.ok) {
+        return {
+          success: false,
+          error: 'El servidor devolvió una respuesta inválida al iniciar sesión.',
+        }
       }
-      return { success: false, error: data.detail || data.error || 'Credenciales inválidas' }
-    } catch {
-      if (ENABLE_DEMO_ACCESS && KNOWN_DEMO_USERS[normalizedEmail] && password === 'Password123!') {
-        const fallbackUser = KNOWN_DEMO_USERS[normalizedEmail]
-        this.setSession(null, fallbackUser, normalizedEmail)
-        return { success: true, user: fallbackUser }
+
+      const data = parsed.body
+      if (
+        res.ok &&
+        data.success === true &&
+        typeof data.token === 'string' &&
+        data.user &&
+        typeof data.user === 'object'
+      ) {
+        const authUser = data.user as AuthUser
+        this.setSession(data.token, authUser)
+        return { success: true, user: authUser, token: data.token }
       }
       return {
         success: false,
+        error: String(data.detail || data.error || 'Credenciales inválidas.'),
+      }
+    } catch {
+      cleanup()
+      return {
+        success: false,
+        offline: true,
         error:
-          'No fue posible conectar con el servidor de autenticación. Verifique su conexión o espere unos segundos mientras el servidor en la nube se reactiva.',
+          'El servidor en la nube está iniciando o sin conexión. Espere unos segundos y vuelva a intentarlo.',
       }
     }
   },
@@ -272,44 +348,98 @@ export const api = {
     this.setSession(null, null)
   },
 
-  async getDashboardSummary(): Promise<DashboardResponse | null> {
+  async getBranches(signal?: AbortSignal): Promise<ApiActionResult<Array<Record<string, unknown>>>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
     try {
-      const res = await fetch(`${API_BASE_URL}/dashboard/resumen`, {
-        headers: getHeaders(),
-      })
-      if (!res.ok) return null
-      const json = await res.json()
-      return json.data
+      const res = await fetch(`${API_BASE_URL}/sucursales`, { headers: getHeaders(), signal: merged })
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !Array.isArray(parsed.body.data)) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as Array<Record<string, unknown>> }
     } catch {
-      return null
+      cleanup()
+      return { ok: false, offline: true }
     }
   },
 
-  async getCatalog(sucursalId?: string): Promise<Array<Record<string, unknown>> | null> {
+  async getDashboardSummary(
+    sucursalId?: string,
+    signal?: AbortSignal
+  ): Promise<ApiActionResult<DashboardResponse>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
     try {
-      const qs = sucursalId && sucursalId !== 'TODAS' ? `?sucursal_id=${encodeURIComponent(sucursalId)}` : ''
+      const qs =
+        sucursalId && sucursalId !== 'TODAS'
+          ? `?sucursal_id=${encodeURIComponent(sucursalId)}`
+          : ''
+      const res = await fetch(`${API_BASE_URL}/dashboard/resumen${qs}`, {
+        headers: getHeaders(),
+        signal: merged,
+      })
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !parsed.body.data) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as DashboardResponse }
+    } catch {
+      cleanup()
+      return { ok: false, offline: true }
+    }
+  },
+
+  async getCatalog(
+    sucursalId?: string,
+    signal?: AbortSignal
+  ): Promise<ApiActionResult<Array<Record<string, unknown>>>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
+    try {
+      const qs =
+        sucursalId && sucursalId !== 'TODAS'
+          ? `?sucursal_id=${encodeURIComponent(sucursalId)}`
+          : ''
       const res = await fetch(`${API_BASE_URL}/inventario${qs}`, {
         headers: getHeaders(),
+        signal: merged,
       })
-      if (!res.ok) return null
-      const json = await res.json()
-      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !Array.isArray(parsed.body.data)) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as Array<Record<string, unknown>> }
     } catch {
-      return null
+      cleanup()
+      return { ok: false, offline: true }
     }
   },
 
-  async getOrders(estado?: string): Promise<Array<Record<string, unknown>> | null> {
+  async getOrders(
+    estado?: string,
+    signal?: AbortSignal
+  ): Promise<ApiActionResult<Array<Record<string, unknown>>>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
     try {
       const qs = estado ? `?estado=${encodeURIComponent(estado)}` : ''
       const res = await fetch(`${API_BASE_URL}/ordenes${qs}`, {
         headers: getHeaders(),
+        signal: merged,
       })
-      if (!res.ok) return null
-      const json = await res.json()
-      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !Array.isArray(parsed.body.data)) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as Array<Record<string, unknown>> }
     } catch {
-      return null
+      cleanup()
+      return { ok: false, offline: true }
     }
   },
 
@@ -320,17 +450,21 @@ export const api = {
     evento_estacional?: string
   }): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/ordenes`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) return { ok: true, status: res.status, data: json.data }
-      return { ok: false, status: res.status, error: json.detail || json.error || 'No autorizado para crear orden.' }
+      const parsed = await parseJsonSafe(res)
+      if (res.ok) return { ok: true, status: res.status, data: parsed.body.data as Record<string, unknown> }
+      return {
+        ok: false,
+        unauthorized: res.status === 401,
+        status: res.status,
+        error: String(parsed.body.detail || parsed.body.error || 'No autorizado para crear orden.'),
+      }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
   },
 
@@ -340,7 +474,6 @@ export const api = {
     cantidadAprobada?: number
   ): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/ordenes/${encodeURIComponent(orderId)}/estado`, {
         method: 'PATCH',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -349,25 +482,26 @@ export const api = {
           cantidad_aprobada: cantidadAprobada,
         }),
       })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) return { ok: true, status: res.status, data: json.data }
-      return { ok: false, status: res.status, error: json.detail || json.error || 'Permisos insuficientes (RBAC).' }
+      const parsed = await parseJsonSafe(res)
+      if (res.ok) return { ok: true, status: res.status, data: parsed.body.data as Record<string, unknown> }
+      return {
+        ok: false,
+        unauthorized: res.status === 401,
+        status: res.status,
+        error: String(parsed.body.detail || parsed.body.error || 'Permisos insuficientes (RBAC).'),
+      }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
-  },
-
-  async approveOrder(orderId: string, cantidadAprobada?: number): Promise<boolean> {
-    const res = await this.resolveOrder(orderId, 'APROBADA', cantidadAprobada)
-    return res.ok
   },
 
   async runPredictions(
     horizonteSemanas = 4,
     factores?: Record<'FUTBOL' | 'RUNNING' | 'FITNESS', number>
-  ): Promise<ApiActionResult<{ skus_analizados: number; tiempo_segundos: string; ordenes_generadas: number }>> {
+  ): Promise<
+    ApiActionResult<{ skus_analizados: number; tiempo_segundos: string; ordenes_generadas: number }>
+  > {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/predicciones/ejecutar`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -376,17 +510,33 @@ export const api = {
           factores_estacionales: factores,
         }),
       })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) return { ok: true, status: res.status, data: json.data }
-      return { ok: false, status: res.status, error: json.detail || json.error || 'Error ejecutando predicción.' }
+      const parsed = await parseJsonSafe(res)
+      if (res.ok) {
+        return {
+          ok: true,
+          status: res.status,
+          data: parsed.body.data as {
+            skus_analizados: number
+            tiempo_segundos: string
+            ordenes_generadas: number
+          },
+        }
+      }
+      return {
+        ok: false,
+        unauthorized: res.status === 401,
+        status: res.status,
+        error: String(parsed.body.detail || parsed.body.error || 'Error ejecutando predicción.'),
+      }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
   },
 
   async uploadCsvBatch(file: File): Promise<{
     success: boolean
     offline?: boolean
+    unauthorized?: boolean
     status?: number
     lotCode?: string
     total?: number
@@ -396,7 +546,6 @@ export const api = {
     message?: string
   }> {
     try {
-      await ensureServerToken()
       const formData = new FormData()
       formData.append('archivo', file)
 
@@ -406,71 +555,32 @@ export const api = {
         body: formData,
       })
 
-      const json = await res.json().catch(() => ({}))
+      const parsed = await parseJsonSafe(res)
+      const data = (parsed.body.data as Record<string, unknown> | undefined) ?? {}
       if (res.ok) {
         return {
           success: true,
           status: res.status,
-          lotCode: json.data?.job_id,
-          total: json.data?.registros_totales,
-          processed: json.data?.registros_procesados,
-          failed: json.data?.registros_con_error,
-          errors: json.data?.errores || [],
+          lotCode: typeof data.job_id === 'string' ? data.job_id : undefined,
+          total: Number(data.registros_totales ?? 0),
+          processed: Number(data.registros_procesados ?? 0),
+          failed: Number(data.registros_con_error ?? 0),
+          errors: Array.isArray(data.errores) ? (data.errores as BatchRowError[]) : [],
           message: 'Lote validado e ingresado',
         }
       }
       return {
         success: false,
+        unauthorized: res.status === 401,
         status: res.status,
-        message: json.detail || json.error || 'Error al procesar archivo',
+        message: String(parsed.body.detail || parsed.body.error || 'Error al procesar archivo.'),
       }
     } catch {
       return {
         success: false,
         offline: true,
-        message: 'Backend no disponible, ejecutando validación local simulada.',
+        message: 'Servidor sin conexión. No fue posible enviar el archivo CSV.',
       }
-    }
-  },
-
-  async uploadJsonBatch(records: Array<Record<string, unknown>>): Promise<{
-    success: boolean
-    offline?: boolean
-    lotCode?: string
-    status?: number
-    total?: number
-    processed?: number
-    failed?: number
-    errors?: BatchRowError[]
-    message?: string
-  }> {
-    try {
-      await ensureServerToken()
-      const res = await fetch(`${API_BASE_URL}/ingesta/lote`, {
-        method: 'POST',
-        headers: getHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(records),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) {
-        return {
-          success: true,
-          status: res.status,
-          lotCode: json.data?.job_id,
-          total: json.data?.registros_totales,
-          processed: json.data?.registros_procesados,
-          failed: json.data?.registros_con_error,
-          errors: json.data?.errores || [],
-          message: json.mensaje || 'Lote JSON procesado por la API',
-        }
-      }
-      return {
-        success: false,
-        status: res.status,
-        message: json.detail || json.error || 'Error de validación en API',
-      }
-    } catch {
-      return { success: false, offline: true, message: 'Modo contingencia local (API offline)' }
     }
   },
 
@@ -478,90 +588,112 @@ export const api = {
     skuCodigo: string,
     unidades: number,
     sucursalId?: string
-  ): Promise<{ ok: boolean; offline?: boolean; status?: number; newStock?: number; error?: string }> {
+  ): Promise<{
+    ok: boolean
+    offline?: boolean
+    unauthorized?: boolean
+    status?: number
+    newStock?: number
+    error?: string
+  }> {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/tienda/venta`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ sku_codigo: skuCodigo, unidades, sucursal_id: sucursalId }),
       })
-      const json = await res.json().catch(() => ({}))
+      const parsed = await parseJsonSafe(res)
+      const data = (parsed.body.data as Record<string, unknown> | undefined) ?? {}
       if (res.ok) {
-        return { ok: true, status: res.status, newStock: json.data?.stock_actual }
+        return {
+          ok: true,
+          status: res.status,
+          newStock: typeof data.stock_actual === 'number' ? data.stock_actual : undefined,
+        }
       }
       return {
         ok: false,
+        unauthorized: res.status === 401,
         status: res.status,
-        error: json.detail || json.error || 'No autorizado para registrar ventas en tienda.',
+        error: String(
+          parsed.body.detail || parsed.body.error || 'No autorizado para registrar ventas en tienda.'
+        ),
       }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
   },
 
   async adjustStoreCount(
     skuCodigo: string,
     stockActual: number,
-    responsable?: string,
-    sucursalId?: string
+    sucursalId?: string,
+    observacion?: string
   ): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/tienda/inventario/${encodeURIComponent(skuCodigo)}`, {
         method: 'PATCH',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           stock_actual: stockActual,
-          responsable,
           sucursal_id: sucursalId,
+          observacion,
         }),
       })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) return { ok: true, status: res.status, data: json.data }
-      return { ok: false, status: res.status, error: json.detail || json.error || 'No autorizado para ajustar conteo.' }
+      const parsed = await parseJsonSafe(res)
+      if (res.ok) return { ok: true, status: res.status, data: parsed.body.data as Record<string, unknown> }
+      return {
+        ok: false,
+        unauthorized: res.status === 401,
+        status: res.status,
+        error: String(
+          parsed.body.detail || parsed.body.error || 'No autorizado para ajustar conteo.'
+        ),
+      }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
   },
 
-  async getStoreInventory(sucursalId?: string): Promise<Array<Record<string, unknown>> | null> {
-    try {
-      const qs = sucursalId ? `?sucursal_id=${encodeURIComponent(sucursalId)}` : ''
-      const res = await fetch(`${API_BASE_URL}/tienda/inventario${qs}`, {
-        headers: getHeaders(),
-      })
-      if (!res.ok) return null
-      const json = await res.json()
-      return json.data
-    } catch {
-      return null
-    }
-  },
-
-  async getAuditLogs(): Promise<Array<Record<string, unknown>> | null> {
+  async getAuditLogs(signal?: AbortSignal): Promise<ApiActionResult<Array<Record<string, unknown>>>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
     try {
       const res = await fetch(`${API_BASE_URL}/integraciones/auditoria`, {
         headers: getHeaders(),
+        signal: merged,
       })
-      if (!res.ok) return null
-      const json = await res.json()
-      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !Array.isArray(parsed.body.data)) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as Array<Record<string, unknown>> }
     } catch {
-      return null
+      cleanup()
+      return { ok: false, offline: true }
     }
   },
 
-  async getEmployeeAuditLogs(): Promise<Array<Record<string, unknown>> | null> {
+  async getEmployeeAuditLogs(
+    signal?: AbortSignal
+  ): Promise<ApiActionResult<Array<Record<string, unknown>>>> {
+    const { signal: merged, cleanup } = mergeSignal(signal)
     try {
       const res = await fetch(`${API_BASE_URL}/auditoria/empleados`, {
         headers: getHeaders(),
+        signal: merged,
       })
-      if (!res.ok) return null
-      const json = await res.json()
-      return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null
+      cleanup()
+      if (res.status === 401) return { ok: false, unauthorized: true, status: 401 }
+      const parsed = await parseJsonSafe(res)
+      if (!res.ok || !parsed.ok || !Array.isArray(parsed.body.data)) {
+        return { ok: false, status: res.status }
+      }
+      return { ok: true, status: res.status, data: parsed.body.data as Array<Record<string, unknown>> }
     } catch {
-      return null
+      cleanup()
+      return { ok: false, offline: true }
     }
   },
 
@@ -573,17 +705,21 @@ export const api = {
     estado?: string
   }): Promise<ApiActionResult<Record<string, unknown>>> {
     try {
-      await ensureServerToken()
       const res = await fetch(`${API_BASE_URL}/auditoria/empleados`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       })
-      const json = await res.json().catch(() => ({}))
-      if (res.ok) return { ok: true, status: res.status, data: json.data }
-      return { ok: false, status: res.status, error: json.detail || json.error || 'No autorizado.' }
+      const parsed = await parseJsonSafe(res)
+      if (res.ok) return { ok: true, status: res.status, data: parsed.body.data as Record<string, unknown> }
+      return {
+        ok: false,
+        unauthorized: res.status === 401,
+        status: res.status,
+        error: String(parsed.body.detail || parsed.body.error || 'No autorizado.'),
+      }
     } catch {
-      return { ok: false, offline: true, error: 'Backend no disponible.' }
+      return { ok: false, offline: true, error: 'Servidor sin conexión.' }
     }
   },
 }

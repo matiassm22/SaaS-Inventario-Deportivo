@@ -24,13 +24,14 @@ export interface CatalogProduct {
   sku_id: string
   nombre: string
   tipo: ProductCategory
-  disciplina: 'FUTBOL' | 'RUNNING' | 'FITNESS'
+  disciplina: Disciplina
   precio: number
   stock_actual: number
   stock_minimo: number
   stock_seguridad: number
   ventas_semanales_base: number
   sucursal_id: string
+  sucursal_nombre?: string
   conteo_confirmado: boolean
   fecha_conteo?: string
   auditado_por?: string
@@ -42,7 +43,7 @@ export interface ReplenishmentOrder {
   sku_id: string
   nombre: string
   tipo: ProductCategory
-  disciplina: 'FUTBOL' | 'RUNNING' | 'FITNESS'
+  disciplina: Disciplina
   sucursal_id: string
   sucursal_nombre: string
   stock_actual: number
@@ -89,5 +90,5 @@ export interface BatchAuditRow {
   source: string
   records: string
   status: string
-  tone: 'success' | 'warning' | 'critical' | string
+  tone: 'success' | 'warning' | 'critical'
 }

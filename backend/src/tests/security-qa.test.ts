@@ -1,7 +1,11 @@
-import { describe, it } from 'node:test';
+import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
 import crypto from 'node:crypto';
+import http from 'node:http';
+import { PassThrough } from 'node:stream';
+import type { Socket } from 'node:net';
 import type { Response } from 'express';
+import { app } from '../server.js';
 import { ApiController } from '../controllers/api.controller.js';
 import {
   AuthenticatedRequest,
@@ -18,7 +22,7 @@ import { apiRouter } from '../routes/api.routes.js';
 import { ingestionService } from '../services/ingestion.service.js';
 import { ForecastingService } from '../services/forecasting.service.js';
 import { db, MARATHON_CADENA_ID, SPARTA_CADENA_ID } from '../services/db.service.js';
-import { config } from '../config/env.js';
+import { config, isValidSupabaseServiceKey } from '../config/env.js';
 import { UserRole } from '../types/index.js';
 
 interface MockResponseState {
@@ -87,11 +91,83 @@ async function runProtected(
   return state;
 }
 
+interface InjectedResponse {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+  json: () => Record<string, unknown>;
+}
+
+function injectExpressRequest(opts: {
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<InjectedResponse> {
+  return new Promise((resolve, reject) => {
+    const bodyBuf = opts.body ? Buffer.from(opts.body, 'utf-8') : Buffer.alloc(0);
+    const lowerHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.headers || {})) {
+      lowerHeaders[k.toLowerCase()] = v;
+    }
+    if (bodyBuf.length > 0 && !lowerHeaders['content-length']) {
+      lowerHeaders['content-length'] = String(bodyBuf.length);
+    }
+
+    const mockSocket = Object.assign(new PassThrough(), {
+      remoteAddress: '127.0.0.1',
+      setTimeout() {},
+      setNoDelay() {},
+      setKeepAlive() {},
+    }) as unknown as Socket;
+
+    const req = new http.IncomingMessage(mockSocket);
+    req.method = opts.method.toUpperCase();
+    req.url = opts.url;
+    req.headers = lowerHeaders;
+    req.httpVersion = '1.1';
+    req.httpVersionMajor = 1;
+    req.httpVersionMinor = 1;
+
+    const res = new http.ServerResponse(req);
+    const chunks: Buffer[] = [];
+    mockSocket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    res.assignSocket(mockSocket);
+
+    res.on('finish', () => {
+      const rawHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(res.getHeaders())) {
+        if (v !== undefined) rawHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+      }
+      const rawText = Buffer.concat(chunks).toString('utf-8');
+      const sep = rawText.indexOf('\r\n\r\n');
+      const bodyText = sep >= 0 ? rawText.slice(sep + 4) : rawText;
+      resolve({
+        status: res.statusCode,
+        headers: rawHeaders,
+        text: bodyText,
+        json: () => JSON.parse(bodyText) as Record<string, unknown>,
+      });
+    });
+
+    res.on('error', reject);
+    app(req, res);
+    process.nextTick(() => {
+      if (bodyBuf.length > 0) req.push(bodyBuf);
+      req.push(null);
+    });
+  });
+}
+
 describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', () => {
   const tokMarGer = generateToken(KNOWN_USERS['gerente@marathonsports.cl']);
   const tokMarTie = generateToken(KNOWN_USERS['tienda@marathonsports.cl']);
   const tokMarAdm = generateToken(KNOWN_USERS['admin@marathonsports.cl']);
   const tokSpaGer = generateToken(KNOWN_USERS['gerente@sparta.cl']);
+
+  beforeEach(() => {
+    db.resetMemoryForTests();
+  });
 
   it('TC-SEC-01: Debe rechazar contraseña incorrecta en login con HTTP 401', async () => {
     const { res, state } = createMockRes();
@@ -160,7 +236,7 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     assert.strictEqual(adminBlocked.statusCode, 403);
   });
 
-  it('TC-SEC-06: Debe inyectar cabeceras de seguridad HTTP (HSTS, nosniff, DENY)', () => {
+  it('TC-SEC-06: Debe inyectar cabeceras de seguridad HTTP (HSTS, nosniff, DENY, CSP, no-store)', () => {
     const req = createMockReq({});
     const { res, state } = createMockRes();
     let passed = false;
@@ -170,6 +246,8 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     assert.strictEqual(passed, true);
     assert.strictEqual(state.headers['x-content-type-options'], 'nosniff');
     assert.strictEqual(state.headers['x-frame-options'], 'DENY');
+    assert.strictEqual(state.headers['cache-control'], 'no-store');
+    assert.ok(state.headers['content-security-policy']?.includes("default-src 'none'"));
     assert.ok(state.headers['strict-transport-security']?.includes('max-age=31536000'));
   });
 
@@ -179,7 +257,11 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     let retryAfter = '';
 
     for (let i = 0; i < 4; i++) {
-      const req = createMockReq({ ip: '198.51.100.42', originalUrl: '/api/v1/auth/login' });
+      const req = createMockReq({
+        ip: '198.51.100.42',
+        body: { email: 'gerente@marathonsports.cl' },
+        originalUrl: '/api/v1/auth/login',
+      });
       const { res, state } = createMockRes();
       let passed = false;
       limiter(req, res, () => {
@@ -220,10 +302,13 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
   it('TC-BND-03: Debe garantizar idempotencia en doble aprobación (HTTP 409, sin duplicar stock_transito)', async () => {
     const created = await db.createOrder(MARATHON_CADENA_ID, {
       skuCodigo: 'FUT-104',
+      sucursalId: 'SUC-02',
       cantidadSugerida: 15,
       eventoEstacional: 'Prueba QA Idempotencia',
     });
-    const invBefore = (await db.getInventory(MARATHON_CADENA_ID)).find((i) => i.sku_codigo === 'FUT-104');
+    const invBefore = (await db.getInventory(MARATHON_CADENA_ID, 'SUC-02')).find(
+      (i) => i.sku_codigo === 'FUT-104'
+    );
     const transitBefore = invBefore?.stock_transito ?? 0;
 
     const first = await runProtected(
@@ -236,7 +321,9 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
       ApiController.updateOrderStatus,
       ['GERENTE_OPERACIONES']
     );
-    const invAfter = (await db.getInventory(MARATHON_CADENA_ID)).find((i) => i.sku_codigo === 'FUT-104');
+    const invAfter = (await db.getInventory(MARATHON_CADENA_ID, 'SUC-02')).find(
+      (i) => i.sku_codigo === 'FUT-104'
+    );
     const delta = (invAfter?.stock_transito ?? 0) - transitBefore;
 
     assert.strictEqual(first.statusCode, 200);
@@ -278,7 +365,7 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     assert.strictEqual(result.validRows[0].nombre, 'Zapatilla Pro, Edición Especial');
   });
 
-  it('TC-QUE-01: Cola asíncrona >50 filas (202) + aislamiento multi-tenant en estado del job', async () => {
+  it('TC-QUE-01: Cola asíncrona >50 filas (202) persiste las 60 filas y mantiene aislamiento multi-tenant', async () => {
     const rows60 = Array.from({ length: 60 }, (_, idx) => ({
       sku_codigo: `QA-BULK-${idx}`,
       nombre: `Producto Bulk ${idx}`,
@@ -311,8 +398,15 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
       ApiController.getJobStatus
     );
 
-    assert.strictEqual((own.body.data as { estado: string }).estado, 'COMPLETADO');
+    const jobData = own.body.data as { estado: string; registrosProcesados: number };
+    assert.strictEqual(jobData.estado, 'COMPLETADO');
+    assert.strictEqual(jobData.registrosProcesados, 60);
     assert.strictEqual(otherTenant.statusCode, 404);
+
+    // Verificar que realmente se persistieron las 60 filas (no truncadas a 50)
+    const inv = await db.getInventory(MARATHON_CADENA_ID, 'SUC-01');
+    const bulkCount = inv.filter((i) => i.sku_codigo.startsWith('QA-BULK-')).length;
+    assert.strictEqual(bulkCount, 60);
   });
 
   it('TC-PERF-01: Estrés RNF-02 para 500, 1.000 y 2.000 SKUs (< 3.000 ms)', () => {
@@ -344,7 +438,13 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
   });
 
   it('TC-RT-01: Pila real Express monta requireAuth+requireRole en /tienda/venta y rate limiter en /auth/login', () => {
-    const stack = (apiRouter as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ name: string }> } }> }).stack;
+    const stack = (
+      apiRouter as unknown as {
+        stack: Array<{
+          route?: { path: string; methods: Record<string, boolean>; stack: Array<{ name: string }> };
+        }>;
+      }
+    ).stack;
     const saleLayer = stack.find((l) => l.route?.path === '/tienda/venta' && l.route.methods.post);
     const loginLayer = stack.find((l) => l.route?.path === '/auth/login' && l.route.methods.post);
 
@@ -371,6 +471,7 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     for (let i = 0; i < 5; i++) {
       const req = {
         ip: '203.0.113.10',
+        body: { email: 'gerente@marathonsports.cl' },
         headers: { 'x-forwarded-for': `10.0.0.${i + 1}` },
         originalUrl: '/api/v1/auth/login',
       } as unknown as AuthenticatedRequest;
@@ -410,5 +511,182 @@ describe('Batería QA Adversarial, Seguridad AppSec, Bordes y Estrés RNF-02', (
     assert.strictEqual(result.validRecords, 1);
     assert.strictEqual(result.failedRecords, 0);
     assert.strictEqual(result.validRows[0].nombre, 'Polera "Pro; Elite"\nEdición 2026');
+  });
+
+  // === NUEVOS CONTROLES RONDA 4 ===
+  it('TC-R4-01: optionalAuth debe responder 401 ante Bearer inválido o expirado (nunca caer a Marathon)', () => {
+    const req = createMockReq({ token: 'aaa.bbb.ccc', originalUrl: '/api/v1/inventario' });
+    const { res, state } = createMockRes();
+    let passed = false;
+    optionalAuth(req, res, () => {
+      passed = true;
+    });
+    assert.strictEqual(passed, false);
+    assert.strictEqual(state.statusCode, 401);
+  });
+
+  it('TC-R4-02: verifyToken debe rechazar JWT sin claim exp aunque tenga firma HS256 válida', () => {
+    const hdr = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const pay = Buffer.from(JSON.stringify(KNOWN_USERS['gerente@marathonsports.cl'])).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', config.jwtSecret)
+      .update(`${hdr}.${pay}`)
+      .digest('base64url');
+    assert.strictEqual(verifyToken(`${hdr}.${pay}.${sig}`), null);
+  });
+
+  it('TC-R4-03: ENCARGADO_TIENDA (SUC-01) recibe 403 al intentar operar en otra sucursal (SUC-02)', async () => {
+    const saleOther = await runProtected(
+      createMockReq({ token: tokMarTie, body: { sku_codigo: 'FUT-104', unidades: 1, sucursal_id: 'SUC-02' } }),
+      ApiController.recordStoreSale,
+      ['GERENTE_OPERACIONES', 'ENCARGADO_TIENDA']
+    );
+    const adjOther = await runProtected(
+      createMockReq({
+        token: tokMarTie,
+        params: { sku: 'FUT-104' },
+        body: { stock_actual: 20, sucursal_id: 'SUC-02' },
+      }),
+      ApiController.adjustStoreCount,
+      ['GERENTE_OPERACIONES', 'ENCARGADO_TIENDA']
+    );
+    const ordOther = await runProtected(
+      createMockReq({
+        token: tokMarTie,
+        body: { sku_codigo: 'FUT-104', cantidad_sugerida: 10, sucursal_id: 'SUC-02' },
+      }),
+      ApiController.createOrder,
+      ['GERENTE_OPERACIONES', 'ENCARGADO_TIENDA']
+    );
+    assert.strictEqual(saleOther.statusCode, 403);
+    assert.strictEqual(adjOther.statusCode, 403);
+    assert.strictEqual(ordOther.statusCode, 403);
+  });
+
+  it('TC-R4-04: POST /auditoria/empleados bloquea a ENCARGADO_TIENDA (403) y fuerza identidad del JWT', async () => {
+    const denied = await runProtected(
+      createMockReq({
+        token: tokMarTie,
+        body: { tipo_gestion: 'Prueba', detalle: 'Intento no autorizado' },
+      }),
+      ApiController.createEmployeeAuditLog,
+      ['GERENTE_OPERACIONES', 'ADMIN_TI']
+    );
+    assert.strictEqual(denied.statusCode, 403);
+
+    const allowed = await runProtected(
+      createMockReq({
+        token: tokMarGer,
+        body: {
+          tipo_gestion: 'Revisión Operativa',
+          detalle: 'Cierre verificado',
+          empleado: 'Falsificado',
+          rol: 'ADMIN_TI',
+        },
+      }),
+      ApiController.createEmployeeAuditLog,
+      ['GERENTE_OPERACIONES', 'ADMIN_TI']
+    );
+    assert.strictEqual(allowed.statusCode, 201);
+    const entry = allowed.body.data as { empleado: string; rol: string };
+    assert.strictEqual(entry.empleado, 'Gerencia de Operaciones');
+    assert.strictEqual(entry.rol, 'GERENTE_OPERACIONES');
+  });
+
+  it('TC-R4-05: Pila HTTP real Express valida JSON malformado (400), query array (400), /health, /sucursales y límites', async () => {
+    // JSON malformado -> 400 (no 500)
+    const malRes = await injectExpressRequest({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"email":',
+    });
+    assert.strictEqual(malRes.status, 400);
+
+    // Query duplicada -> 400 (no 500)
+    const qArrRes = await injectExpressRequest({
+      method: 'GET',
+      url: '/api/v1/inventario?sucursal_id=a&sucursal_id=b',
+    });
+    assert.strictEqual(qArrRes.status, 400);
+
+    // Token invalido en ruta optionalAuth -> 401
+    const badTokRes = await injectExpressRequest({
+      method: 'GET',
+      url: '/api/v1/inventario',
+      headers: { Authorization: 'Bearer token.invalido.firma' },
+    });
+    assert.strictEqual(badTokRes.status, 401);
+
+    // /health incluye persistencia y omite environment
+    const healthRes = await injectExpressRequest({ method: 'GET', url: '/health' });
+    const healthJson = healthRes.json();
+    assert.strictEqual(healthRes.status, 200);
+    assert.strictEqual(healthJson.persistencia, 'MEMORIA_DEMO');
+    assert.strictEqual('environment' in healthJson, false);
+
+    // /sucursales devuelve sucursales del tenant autenticado
+    const brMarRes = await injectExpressRequest({
+      method: 'GET',
+      url: '/api/v1/sucursales',
+      headers: { Authorization: `Bearer ${tokMarGer}` },
+    });
+    const brSpaRes = await injectExpressRequest({
+      method: 'GET',
+      url: '/api/v1/sucursales',
+      headers: { Authorization: `Bearer ${tokSpaGer}` },
+    });
+    assert.strictEqual((brMarRes.json() as { data: unknown[] }).data.length, 3);
+    assert.strictEqual((brSpaRes.json() as { data: unknown[] }).data.length, 2);
+
+    // Numeros extremos y strings gigantes rechazados con 400
+    const extremeRes = await injectExpressRequest({
+      method: 'POST',
+      url: '/api/v1/tienda/venta',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokMarGer}` },
+      body: JSON.stringify({ sku_codigo: 'A'.repeat(200), unidades: 999_999_999_999 }),
+    });
+    assert.strictEqual(extremeRes.status, 400);
+
+    // Origen malicioso bloqueado con CORS 403
+    const evilCors = await injectExpressRequest({
+      method: 'OPTIONS',
+      url: '/api/v1/auth/login',
+      headers: { Origin: 'https://evil-attacker.example', 'Access-Control-Request-Method': 'POST' },
+    });
+    assert.strictEqual(evilCors.status, 403);
+    assert.strictEqual(evilCors.headers['access-control-allow-origin'], undefined);
+  });
+
+  it('TC-R4-06: createOrder genera UUID válido y resolveOrder no acepta sku_codigo como id', async () => {
+    const order = await db.createOrder(MARATHON_CADENA_ID, {
+      skuCodigo: 'FUT-104',
+      sucursalId: 'SUC-02',
+      cantidadSugerida: 10,
+    });
+    assert.match(order.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+    const bySku = await runProtected(
+      createMockReq({ token: tokMarGer, params: { id: 'FUT-104' }, body: { estado: 'APROBADA' } }),
+      ApiController.updateOrderStatus,
+      ['GERENTE_OPERACIONES']
+    );
+    assert.strictEqual(bySku.statusCode, 404);
+  });
+
+  it('TC-R4-07: isValidSupabaseServiceKey distingue clave secreta de clave pública', () => {
+    assert.strictEqual(isValidSupabaseServiceKey('sb_publishable_abc1234567890123456789'), false);
+    assert.strictEqual(isValidSupabaseServiceKey('sb_secret_abc1234567890123456789'), true);
+    const anonJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role: 'anon' })).toString('base64url')}.sig`;
+    const srvJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url')}.sig`;
+    assert.strictEqual(isValidSupabaseServiceKey(anonJwt), false);
+    assert.strictEqual(isValidSupabaseServiceKey(srvJwt), true);
+  });
+
+  it('TC-R4-08: Los datos del backend no contienen nombres personales residuales', async () => {
+    const inv = await db.getInventory(MARATHON_CADENA_ID);
+    const audits = await db.getEmployeeAuditLogs(MARATHON_CADENA_ID);
+    const serialized = JSON.stringify({ inv, audits, users: KNOWN_USERS });
+    assert.strictEqual(/mat[ií]as|joyce|hormaz|irian|renato/i.test(serialized), false);
   });
 });
